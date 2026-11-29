@@ -5,7 +5,7 @@
 self.onmessage=async event=>{
   try{
     importScripts(event.data.moduleUrl);
-    const data=await BlackHolePlasma.loadSimulation("grmhd3d");
+    const data=await BlackHolePlasma.readSimulationRecords("grmhd3d",event.data.metadata);
     const velocities=BlackHolePlasma.velocityTexture(data.records,data.metadata);
     self.postMessage({...data,velocities},[data.records.buffer,velocities.buffer]);
   }catch(error){

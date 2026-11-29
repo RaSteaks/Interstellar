@@ -12,9 +12,9 @@
 ![第三方依赖](https://img.shields.io/badge/%E7%AC%AC%E4%B8%89%E6%96%B9%E4%BE%9D%E8%B5%96-0-98aab8?style=flat-square&labelColor=08090d)
 [![仓库](https://img.shields.io/badge/GitHub-RaSteaks%2FInterstellar-98aab8?style=flat-square&labelColor=08090d&logo=github&logoColor=98aab8)](https://github.com/RaSteaks/Interstellar)
 
-<img src="dist/screenshot.jpeg" alt="Interstellar 黑洞观测站：默认类星体场景的实时相对论辐射画面" width="860" />
+<img src="dist/screenshot.jpeg" alt="默认类星体场景，蓝白色吸积盘横过黑洞阴影的下缘" width="860" />
 
-
+默认「类星体 · 光学热盘」的浏览器截图，盘面仰角 8°，曝光 1×，缩放 1×。
 
 </div>
 
@@ -108,7 +108,7 @@ python3 tools/build-grmhd-runtime.py
 
 > **热流场景为按需加载。** 首次播放还会加载 `dist/data/grmhd-torus.checkpoint.bin.gz`（359,400 字节）与 `dist/solver/grmhd-runtime.wasm`（1,731,097 字节）；检查点恢复失败、Worker 异常或 Wasm 加载失败会明确回退到 t=0–800 的有限播放，不会标称持续求解。
 
-> **三维场景需要额外资源。** 原生三维历史分块下载，每块及整体均校验 SHA-256；加载 Worker 准备速度表示，控制面板保持可操作。GPU 数组纹理层数至少要容纳“方位单元数×快照数”（21 帧、32 方位时为 672 层）；能力不足会明确报错，不退回二维伪装三维。数据体积与实际网格、时长见清单，首次加载和显存使用显著高于原二维场景。
+> **三维场景需要额外资源。** 页面先从清单读取方位单元数和快照数，检查 GPU 的数组纹理层数。当前 32 个方位单元、21 帧共需 672 层。层数充足后才下载历史分块，校验各块和完整数据的 SHA-256，并准备速度场。层数不足时，页面显示所需层数和设备上限。
 
 <a id="preview"></a>
 
@@ -171,7 +171,9 @@ python3 tools/generate-grmhd3d.py --threads 8 --run-directory verification/grmhd
 - 电子温度与局部同步辐射为文献拟合处方；灰大气不含完整多次散射或返回辐射。
 - 热盘是解析稳态模型，含有限内缘应力、灰消光与注入速度三类模型参数，不由 MRI 自洽导出。
 - 采样以有限光线预算推进，未收敛／无效光线作为显式状态报告，不混入阴影。
-- 两项已声明未达标的验收项。其一，0° 侧视的边界图像在 2048 r_g 域下仍未收敛。其二，扩域到 2048 r_g 后的净性能目标 25% 未达到，实测净下降 10.9%（拖动）与 22.9%（自旋）；该数据在 Apple M3 Max、Chrome Metal 后端下以 12 次预热 + 31 次交错测量取得，分项见 `verification/thermal/performance-interleaved.json`（本地复现产物，已被 `.gitignore` 忽略）。
+- 满足纹理层数要求的设备仍受驱动和显存约束。本机无头 WebKit/Metal 在高密度三维缩放压力测试中出现过上下文丢失，旧版本也可复现。页面在恢复后重新载入已校验的数据并暂停。无头 Firefox 的完整三维验收覆盖了数据重载与继续旅程。
+- 扩展热盘的计算半径为 8192 r_g。从初始位置正侧视光学盘时，冷外盘会遮挡发光的内盘。边界验收对照 16384 r_g 的参考域，适用范围以实测的自旋、视角和波段为准。
+- 旧 2048 r_g 版本在 Apple M3 Max 上的历史交错测量中，拖动和自旋追踪耗时分别下降 10.9% 和 22.9%，低于当时的 25% 目标。原始数据见 `verification/thermal/performance-interleaved.json`。本次 8192 r_g 版本与旧版的固定预算对照见 `PHYSICS.md`。
 - 曝光与显示增益只作用于显示阶段，不代表光度标定。
 
 <a id="layout"></a>

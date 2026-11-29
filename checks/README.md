@@ -31,11 +31,11 @@ PLAYWRIGHT_MODULE=/path/to/playwright node checks/physical-browser.cjs http://12
 
 | 文件 | 运行时机与范围 |
 | --- | --- |
-| `physical-browser.cjs` | 通用渲染/桌面控件变更：多物理场景、延迟天空与循环内天空的显示对照、星点加宽通量、轴对称转视角复用、系数 CPU/GPU 对照、真实 Worker、原生控件和 Canvas 回退 |
+| `physical-browser.cjs` | 通用渲染/桌面控件变更：多物理场景、各波段 Stokes I 对照、临界曲线频移与循环内天空对照、星点加宽通量、轴对称转视角复用、系数 CPU/GPU 对照、真实 Worker、原生控件和 Canvas 回退 |
 | `mobile-controls.cjs` | 控制面板或尺寸处理变更：4 组代表性布局，触控、短屏滚动、动态标题、重复 resize 与全屏不可用 |
-| `render-performance.cjs` | 渲染缓存/调度变更：GPU 提交、渐进采样、诊断、预算与过滤回退；使用同名 HTML 检查页 |
+| `render-performance.cjs` | 渲染缓存/调度变更：GPU 提交、横拖时的天空尺寸与盘缘画质、渐进采样、诊断、预算与过滤回退；使用同名 HTML 检查页 |
 | `plunge-orbit-browser.cjs` | 绕行场景变更：GPU 内外视界、盘面演化与真实旅程操作 |
-| `grmhd3d-browser.cjs` | 三维渲染/加载变更：真实数据、演化、控件及解析屏幕与连接 ODE 对照；`--smoke` 仅运行渲染冒烟，不含完整屏幕与 UI 验收 |
+| `grmhd3d-browser.cjs` | 三维渲染/加载变更：GPU 层数不足时仅请求清单、真实数据、演化、控件及解析屏幕与连接 ODE 对照；`--smoke` 仅运行渲染冒烟，不含完整屏幕与 UI 验收 |
 | `grmhd3d-sampling.cjs` | 采样器变更：实际 GLSL 的周期接缝、空间/时间插值与历史边界；无需 HTTP 服务 |
 | `preview.cjs` | 嵌入预览/响应头变更：需 README 中的本地 Cloudflare 资产服务，普通 HTTP 服务不能验证 `_headers` |
 
@@ -43,7 +43,7 @@ PLAYWRIGHT_MODULE=/path/to/playwright node checks/physical-browser.cjs http://12
 
 ## 昂贵的专项验收
 
-- `thermal-acceptance.cjs`：热盘域、边界和数值收敛；只需当前版本服务，不再重复运行性能测量。报告中的 `domainConverged=false` 表示边界目标未达，不能将脚本退出成功解释为全项科学验收通过。
+- `thermal-acceptance.cjs`：热盘域、边界和数值收敛；只需当前版本服务，不再重复运行性能测量。以更大参考域核验盘体亮度和背景透射，任何一项超过阈值都会保留报告并以失败退出。
 - `thermal-performance.cjs`：唯一的版本性能对比入口；需要当前与历史基线两个服务，固定光线预算、预热及交错采样。基线由使用者保存在 `verification/thermal/baseline/`，缺失时不能声称比较完成。
 - `grmhd3d-frames.py`、`grmhd3d-eos.py`、`grmhd3d-winding.py`：仅在上游补丁、原生求解器或数据生成变更时运行。分别验证法向场索引、EOS 失败路径和磁绕卷，依赖及命令见 [原生求解器说明](../tools/grmhd3d/README.md#verification--验证)。保留它们的独立物理参照和失败证据。
 

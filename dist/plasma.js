@@ -85,7 +85,7 @@
     return id.map((row,i)=>row.map((v,j)=>coefficients[0]*v+coefficients[1]*J[i][j]+coefficients[2]*J2[i][j]+coefficients[3]*J3[i][j]));
   }
   const cachedSimulations=new Map();
-  async function readSimulation(dataset) {
+  async function readSimulationMetadata(dataset) {
     const metadataResponse=await fetch(dataBase+dataset+".json");
     if(!metadataResponse.ok)throw new Error("GRMHD data request failed");
     const metadata=await metadataResponse.json();
@@ -93,6 +93,9 @@
     if(!metadata||typeof metadata!=="object"||!Array.isArray(metadata.resolution)||metadata.resolution.length!==dimensions||!metadata.resolution.every(value=>Number.isInteger(value)&&value>1)||!Array.isArray(metadata.times)||metadata.times.length<2||!metadata.times.every((value,i)=>Number.isFinite(value)&&(i===0||value>metadata.times[i-1]))||!Array.isArray(metadata.components)||metadata.components.length!==12||!Number.isFinite(metadata.radialStart)||!(metadata.radialStep>0)||!Number.isFinite(metadata.spin)||!(metadata.adiabaticIndex>1&&metadata.adiabaticIndex<=2)||metadata.bytes!==metadata.resolution.reduce((a,b)=>a*b,1)*metadata.times.length*12*4)throw new Error("Invalid GRMHD metadata");
     if(dimensions===3&&(metadata.axisymmetric!==false||!(metadata.polarMinimum>=0)||!(metadata.polarMaximum>metadata.polarMinimum)||metadata.polarMaximum>Math.PI||!Number.isFinite(metadata.phiMinimum)))throw new Error("Invalid three-dimensional GRMHD coordinates");
     if(dimensions===3&&(!Number.isFinite(metadata.observationStart)||metadata.observationStart<metadata.times[0]||metadata.observationStart>metadata.times[metadata.times.length-1]))throw new Error("Invalid GRMHD observation window");
+    return metadata;
+  }
+  async function readSimulationRecords(dataset,metadata) {
     if(!globalThis.DecompressionStream)throw new Error("This browser cannot decompress the GRMHD movie");
     // SubtleCrypto exists only in secure contexts; without this check a plain-http
     // preview fails with a TypeError that reads like a corrupt movie.
@@ -119,23 +122,33 @@
     if(digest!==metadata.sha256)throw new Error("GRMHD movie integrity mismatch");
     return {metadata,records:new Float32Array(buffer)};
   }
-  function readVolumeInWorker(){
+  function readVolumeInWorker(metadata){
     return new Promise((resolve,reject)=>{
       // Decoding and converting a full 3D history must not block controls. This
       // worker only prepares native-solver output; it is not a fluid solver.
-      const worker=new Worker(new URL("./grmhd3d-loader.js?v=b0dcb4bcacf0",moduleUrl));
+      const worker=new Worker(new URL("./grmhd3d-loader.js?v=0d9caea71d54",moduleUrl));
       worker.onmessage=event=>{worker.terminate();if(event.data.error)reject(new Error(event.data.error));else resolve(event.data);};
       worker.onerror=event=>{worker.terminate();reject(new Error(event.message||"3D GRMHD loader failed"));};
-      worker.postMessage({moduleUrl});
+      worker.postMessage({moduleUrl,metadata});
     });
   }
-  function loadSimulation(dataset="grmhd-torus"){
+  async function loadSimulation(dataset="grmhd-torus",checkCapacity){
     if(!["grmhd-torus","grmhd3d"].includes(dataset))throw new Error("Unknown GRMHD dataset");
-    if(!cachedSimulations.has(dataset)){
-      const load=dataset==="grmhd3d"&&moduleUrl&&typeof Worker==="function"?readVolumeInWorker():readSimulation(dataset);
-      cachedSimulations.set(dataset,load.catch(error=>{cachedSimulations.delete(dataset);throw error;}));
+    let entry=cachedSimulations.get(dataset);
+    if(!entry){
+      entry={metadata:readSimulationMetadata(dataset).catch(error=>{cachedSimulations.delete(dataset);throw error;}),data:null};
+      cachedSimulations.set(dataset,entry);
     }
-    return cachedSimulations.get(dataset);
+    // Validate each consumer's GPU against the small manifest, even when a
+    // different context already loaded the same dataset. Only then share the
+    // large decode, velocity conversion and allocation across compatible users.
+    const metadata=await entry.metadata;
+    checkCapacity?.(metadata);
+    if(!entry.data){
+      const load=dataset==="grmhd3d"&&moduleUrl&&typeof Worker==="function"?readVolumeInWorker(metadata):readSimulationRecords(dataset,metadata);
+      entry.data=load.catch(error=>{cachedSimulations.delete(dataset);throw error;});
+    }
+    return entry.data;
   }
   const glsl=`
     float plasmaPlanck(float nu,float t){
@@ -208,5 +221,5 @@
       rho=vec3(rq,0.,rv);return j;
     }
   `;
-  globalThis.BlackHolePlasma=Object.freeze({besselK,besselTable,velocityTexture,thermalCoefficients,attenuation,multiply,identity,loadSimulation,glsl});
+  globalThis.BlackHolePlasma=Object.freeze({besselK,besselTable,velocityTexture,thermalCoefficients,attenuation,multiply,identity,loadSimulation,readSimulationRecords,glsl});
 })();

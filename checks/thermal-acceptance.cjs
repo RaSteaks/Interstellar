@@ -24,7 +24,7 @@ const percentile=(items,f)=>[...items].sort((a,b)=>a-b)[Math.min(items.length-1,
    const A=BlackHoleAstrophysics;window.originalAstrophysics=A;
    window.testDomain=null;window.fixedObserver=null;window.fixedReference=null;
    globalThis.BlackHoleAstrophysics={...A,
-    model(state){const m=A.model(state,window.testDomain?{computationalRadius:window.testDomain}:{});return window.fixedObserver?{...m,initialObserverDistance:window.fixedObserver,skyRadius:window.fixedObserver*2}:m;},
+    model(state){const m=A.model(state,window.testDomain?{computationalRadius:window.testDomain}:{});return window.fixedObserver?{...m,initialObserverDistance:window.fixedObserver,skyRadius:32768}:m;},
     spectralTable(band,t,count){return A.spectralTable(band,window.fixedReference||t,count);}
    };
   });
@@ -32,35 +32,57 @@ const percentile=(items,f)=>[...items].sort((a,b)=>a-b)[Math.min(items.length-1,
    const result=await page.evaluate(o=>runPhysicalCase({...o,verification:{disableTimers:true,...o.verification}}),options);
    assert.equal(result.finite,true,JSON.stringify(result));assert.equal(result.invalidRays,0,JSON.stringify(result));assert.equal(result.unfinishedRays,0,JSON.stringify(result));return result;
   };
-  const image=()=>page.evaluate(()=>{const v=currentEngine.readback();return {width:v.width,height:v.height,radiance:Array.from(v.radiance),diagnostic:Array.from(v.diagnostic)};});
+  // Playwright transfers typed arrays as binary data. Expanding every float
+  // into a separate protocol value needlessly dominates this image sweep.
+  const image=()=>page.evaluate(()=>{const v=currentEngine.readback();return {width:v.width,height:v.height,radiance:v.radiance,diagnostic:v.diagnostic};});
   const compare=(lo,hi)=>{
    assert.equal(lo.width,hi.width);assert.equal(lo.height,hi.height);
    const y=(a,i)=>.2126*a[i]+.7152*a[i+1]+.0722*a[i+2];
    let peak=0;for(let i=0;i<hi.radiance.length;i+=4)peak=Math.max(peak,y(hi.radiance,i));const errors=[],allErrors=[],transmission=[];
-   for(let i=0;i<lo.radiance.length;i+=4){const l=y(lo.radiance,i),h=y(hi.radiance,i),err=Math.abs(l-h)/Math.max(peak,1e-30);
+   // Edge-on foreground can be dimmer than 1e-30 in the optical band. A
+   // normalization floor would hide its relative error. For an all-zero
+   // reference, only an identically dark candidate can pass.
+   for(let i=0;i<lo.radiance.length;i+=4){const l=y(lo.radiance,i),h=y(hi.radiance,i),err=peak>0?Math.abs(l-h)/peak:l===0?0:Infinity;
     // The union of optical-depth masks defines the disk region. Residual
     // transmission is checked independently for rays reaching either sky image.
     allErrors.push(err);if(lo.diagnostic[i+3]>1e-8||hi.diagnostic[i+3]>1e-8)errors.push(err);
     if(hi.diagnostic[i]===1||lo.diagnostic[i]===1)transmission.push(Math.abs(lo.radiance[i+3]-hi.radiance[i+3]));
    }
-   const selected=errors.length?errors:allErrors;return {mean:selected.reduce((a,b)=>a+b,0)/selected.length,p99:percentile(selected,.99),backgroundMean:transmission.length?transmission.reduce((a,b)=>a+b,0)/transmission.length:0,backgroundP99:transmission.length?percentile(transmission,.99):0,maskPixels:errors.length,transmissionPixels:transmission.length};
+   const selected=errors.length?errors:allErrors;return {referencePeak:peak,mean:selected.reduce((a,b)=>a+b,0)/selected.length,p99:percentile(selected,.99),backgroundMean:transmission.length?transmission.reduce((a,b)=>a+b,0)/transmission.length:0,backgroundP99:transmission.length?percentile(transmission,.99):0,maskPixels:errors.length,transmissionPixels:transmission.length};
   };
   await page.evaluate(()=>{fixedObserver=8192;fixedReference=25000;});
-  const radii=[128,256,512,1024,2048];let chosen=2048,allConverged=false;
-  // Every signed-spin/elevation pair contributes to selection, including the
-  // optically thick exactly edge-on view and its negative-elevation mirror.
-  const configs=[-.9,0,.65,.998].flatMap(spin=>[0,18,78,-18].map(tilt=>({scene:'quasar',model:'kerr',spin,tilt,density:32000,observer:'static'})));
-  for(let ri=0;ri<radii.length;ri++){
-   const radius=radii[ri];await page.evaluate(r=>testDomain=r,radius);const snapshots=[];
-   for(const config of configs){const result=await run({...config,verification:{skyEnabled:false}});snapshots.push(await image());report.boundaries.push({radius,...config,emissionOnly:true,...result});}
-   if(ri){const comparisons=configs.map((config,i)=>({radius,previousRadius:radii[ri-1],...config,...compare(report._previous[i],snapshots[i])}));report.convergence.push(...comparisons);
-    const passed=comparisons.every(c=>c.mean<.01&&c.p99<.03&&c.backgroundMean<.01&&c.backgroundP99<.03);
-    console.log('DOMAIN',radii[ri-1],radius,'mean',Math.max(...comparisons.map(c=>c.mean)),'p99',Math.max(...comparisons.map(c=>c.p99)),'pass',passed);
-    if(passed){chosen=radius;allConverged=true;break;}
-   }report._previous=snapshots;
-  }delete report._previous;report.selectedRadius=chosen;report.domainConverged=allConverged;
+  const chosen=await page.evaluate(()=>BlackHoleAstrophysics.domain.selectedRadius),reference=2*chosen;
+  const spins=[-.9,0,.65,.998];
+  const configs=spins.flatMap(spin=>[0,.1,.25,.5,-.5,8,18,78,-18].map(tilt=>({scene:'quasar',model:'kerr',spin,tilt,density:32000,observer:'static'})));
+  for(const tilt of [0,8])configs.push({scene:'quasar',model:'kerr',spin:.65,tilt,density:32000,observer:'infall'});
+  // Compare the production domain directly with a strictly larger one. Keep
+  // the original 1024/2048 comparison for the failed, exactly edge-on case.
+  // One trace program serves every view of a fixed domain. Retain only one
+  // spin's compact float buffers between radii, rather than creating a fresh
+  // set of GPU programs and textures for each adjacent pair of views.
+  const passes=c=>c.mean<.01&&c.p99<.03&&c.backgroundMean<.01&&c.backgroundP99<.03;
+  for(const spin of spins){
+   const previousViews=new Map();
+   for(const radius of [1024,2048,4096,chosen,reference]){
+    await page.evaluate(r=>testDomain=r,radius);
+    const views=configs.filter(c=>c.spin===spin&&(c.tilt===0||radius>=chosen));
+    for(const [i,config] of views.entries()){
+     const result=await run({...config,reuse:i>0,verification:{skyEnabled:false}}),current=await image();
+     assert.equal(result.computationalRadius,radius);assert.equal(result.observerDistance,8192);assert.equal(result.skyRadius,32768);
+     report.boundaries.push({radius,...config,emissionOnly:true,...result});
+     const previous=previousViews.get(config);
+     if(previous)report.convergence.push({radius,previousRadius:previous.radius,...config,...compare(previous,current)});
+     previousViews.set(config,{radius,...current});
+    }
+   }
+  }
+  report.selectedRadius=chosen;report.referenceRadius=reference;
+  const comparison=report.convergence.filter(c=>c.radius===reference);
+  report.domainConverged=comparison.length===configs.length&&comparison.every(passes);
+  console.log('DOMAIN',chosen,reference,'cases',comparison.length,'mean',Math.max(...comparison.map(c=>c.mean)),'p99',Math.max(...comparison.map(c=>c.p99)),'pass',report.domainConverged);
+  assert.ok(report.domainConverged,JSON.stringify(comparison.filter(c=>!passes(c))));
   await page.evaluate(r=>{testDomain=r;fixedObserver=null;fixedReference=25000;},chosen);
-  for(const config of configs){const result=await run(config);report.matrix.push({...config,...result});
+  for(const [i,config] of configs.filter(c=>c.observer==='static'&&[0,8,18,78,-18].includes(c.tilt)).entries()){const result=await run({...config,reuse:i>0});report.matrix.push({...config,...result});
    await page.locator('#cosmos').screenshot({path:path.join(output,`spin-${config.spin}-tilt-${config.tilt}.png`)});
   }
   await page.evaluate(()=>fixedReference=null);

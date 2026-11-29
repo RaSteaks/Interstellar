@@ -81,6 +81,7 @@
         }return result;
       }
       vec3 sky(vec3 direction,float g,float footprint){
+        ${verification.skyFrequencyProbe?"return vec3(.125*g);":""}
         vec3 plane=normalize(vec3(.88,.34,.33)),center=normalize(vec3(-.2,.82,-.54));
         float latitude=dot(direction,plane),coreward=.5+.5*dot(direction,center);
         float band=exp(-latitude*latitude*18.);
@@ -159,7 +160,9 @@
         float potential=p.w*p.w*r*r*r*r+A*r*r+2.*D*r-uCharge*uCharge*D-uSpin*uSpin*Q;
         return r>uHorizon&&m.r<r&&potential<0.;
       }
-      float luminance(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}
+      // Only visible light stores RGB. The other bands store their physical
+      // intensity in red; applying RGB luminance would discard 78.74% of IQUV.
+      float bandIntensity(vec3 c){return uBand==0?dot(c,vec3(.2126,.7152,.0722)):c.r;}
       // CPU and GPU share logarithmic radius coordinates, retaining inner-edge detail.
       vec4 disk(float r){
         float radius=clamp(r,uInner,uOuter),index=radius<=uIsco?log(radius/uInner)/log(uIsco/uInner)*uDiskSplit:uDiskSplit+log(radius/uIsco)/log(uOuter/uIsco)*(uDiskCount-1.-uDiskSplit);
@@ -531,7 +534,7 @@
           accepted++;maxError=max(maxError,error);
           if(alpha>0.){
             float optical=alpha*h*emitted*uRg,received=transmission*oneMinusExp(optical);
-            total+=uEmissionScale*color*received;totalStokes.x+=uEmissionScale*received*luminance(color);
+            total+=uEmissionScale*color*received;totalStokes.x+=uEmissionScale*received*bandIntensity(color);
             transmission*=exp(-optical);depth+=optical;if(transmission<2.5e-8){status=3;break;}
           }
           x=nx;p=np;time=nt;
@@ -547,7 +550,7 @@
             if(any(isnan(local[0]))||any(isnan(local[1]))||any(isnan(local[2]))||any(isnan(local[3]))||any(isinf(local[0]))||any(isinf(local[1]))||any(isinf(local[2]))||any(isinf(local[3]))){if(h>1e-5){accepted--;h=max(1e-5,h*.5);seedBS(x,p,energy,uSpin,uCharge,m,rayDx,rayDp);continue;}status=4;break;}
             if(uFlow==1)localSource=equilibrium*oneMinusExp(alpha*ds);
             // Constant-cell LTE source includes internal Faraday rotation.
-            vec4 received=transfer*localSource;total+=uEmissionScale*color*max(0.,received.x);totalStokes+=uEmissionScale*received*luminance(color);
+            vec4 received=transfer*localSource;total+=uEmissionScale*color*max(0.,received.x);totalStokes+=uEmissionScale*received*bandIntensity(color);
             transfer=transfer*local;depth+=alpha*ds;
             if(length(transfer[0])+length(transfer[1])+length(transfer[2])+length(transfer[3])<1e-7){status=3;break;}
           }
@@ -576,9 +579,9 @@
           if(uDeferSky==1){if(lit)deferred=vec4(normalize(velocity)*(skyWeight/energy),skyWeight);lit=false;}
           vec3 background=lit?sky(normalize(velocity),1./energy,0.):vec3(0.);
           #ifdef THERMAL_SCALAR
-          total+=background*transmission;totalStokes.x+=transmission*luminance(background);
+          total+=background*transmission;totalStokes.x+=transmission*bandIntensity(background);
           #else
-          vec4 received=transfer*vec4(1.,0.,0.,0.);total+=background*max(0.,received.x);totalStokes+=received*luminance(background);
+          vec4 received=transfer*vec4(1.,0.,0.,0.);total+=background*max(0.,received.x);totalStokes+=received*bandIntensity(background);
           #endif
         }
         if(any(isnan(total))||any(isinf(total))||any(isnan(totalStokes))||any(isinf(totalStokes))){total=vec3(0.);totalStokes=vec4(0.);status=4;}
@@ -600,15 +603,18 @@
     // levels give the long scattering tail that a single kernel cannot reach.
     // Levels are RGBA16F, which WebGL2 always filters linearly.
     const glowPrefilter=`#version 300 es
-      precision highp float;in vec2 vUv;out vec4 color;uniform sampler2D uImage;uniform vec2 uLevel;
+      precision highp float;in vec2 vUv;out vec4 color;uniform sampler2D uImage,uStars;uniform vec2 uLevel;uniform int uAddStars;
       ${filter}
       void main(){
         // Bilinear taps two source pixels apart cover the whole base texel, so a
         // one-pixel star is weighted by area and cannot slip between samples.
-        vec2 source=vec2(textureSize(uImage,0)),span=source/uLevel;int n=int(clamp(ceil(max(span.x,span.y)*.5),1.,4.));
+        ivec2 source=textureSize(uImage,0);if(uAddStars==1)source=max(source,textureSize(uStars,0));
+        vec2 span=vec2(source)/uLevel;int n=int(clamp(ceil(max(span.x,span.y)*.5),1.,4.));
         vec3 sum=vec3(0.);
         for(int j=0;j<4;j++)for(int i=0;i<4;i++){if(i>=n||j>=n)continue;
-          vec2 offset=((vec2(i,j)+.5)/float(n)-.5)/uLevel;sum+=filtered(uImage,vUv+offset).rgb;}
+          vec2 uv=vUv+((vec2(i,j)+.5)/float(n)-.5)/uLevel;vec3 light=filtered(uImage,uv).rgb;
+          if(uAddStars==1)light=min(light+texture(uStars,uv).rgb,vec3(6e4));
+          sum+=light;}
         sum/=float(n*n);
         // Per-channel soft threshold as before; the clamp keeps a single
         // saturated star from flooding the wide levels.
@@ -657,12 +663,12 @@
     const skyComposite=`#version 300 es
       #define SKY_BAKED
       precision highp float;in vec2 vUv;out vec4 color;
-      uniform sampler2D uImage,uSkyMap,uSpectrum;uniform samplerCube uSkyNoise;uniform vec2 uOffset,uTurn;uniform float uFootprint;
+      uniform sampler2D uSkyMap,uSpectrum;uniform samplerCube uSkyNoise;uniform vec2 uOffset,uTurn,uCameraExtent;uniform vec4 uKillingEnergy;uniform float uFootprint;
       ${filter}
       ${spectrumGlsl}
       ${skyGlsl}
       void main(){
-        vec4 light=filtered(uImage,vUv),map=filtered(uSkyMap,vUv-uOffset);float reach=length(map.xyz);
+        vec4 map=filtered(uSkyMap,vUv-uOffset);float reach=length(map.xyz);
         // uTurn rotates escape directions about the spin axis by the yaw turned
         // since the trace (cos, sin); see draw().
         vec3 direction=vec3(uTurn.x*map.x-uTurn.y*map.y,uTurn.y*map.x+uTurn.x*map.y,map.z)/max(reach,1e-30);
@@ -671,8 +677,16 @@
         // any branch; a quad straddling the shadow edge sees a meaningless
         // jump, so the footprint is capped well below a star cell.
         float footprint=uFootprint*min(max(length(dFdx(direction)),length(dFdy(direction))),.004);
-        if(map.w>1e-7&&reach>0.)light.rgb+=map.w*sky(direction,reach/map.w,footprint);
-        color=min(light,vec4(6e4));
+        // p_t is conserved and linear in the launch tetrad. Recover it at this
+        // output pixel: averaging deflected directions shortens their vector
+        // near the critical curve, even when their individual frequencies agree.
+        vec3 launch=normalize(vec3((vUv-.5)*uCameraExtent,1.));
+        float energy=dot(uKillingEnergy,vec4(launch,1.));
+        // Filtered coverage may spill over the positive-energy boundary. A
+        // nonpositive-energy ray cannot receive the static external sky.
+        vec3 stars=vec3(0.);
+        if(map.w>1e-7&&reach>0.&&energy>0.)stars=map.w*sky(direction,1./energy,footprint);
+        color=vec4(min(stars,vec3(6e4)),1.);
       }
     `;
     // One-off bake of the direction-only Milky Way noise into a cube map face.
@@ -683,7 +697,7 @@
     `;
     const display=`#version 300 es
       precision highp float;in vec2 vUv;out vec4 color;
-      uniform sampler2D uImage,uStokes,uDiagnostic,uGlow;uniform vec2 uOutput;uniform float uExposure;uniform int uBand,uDisplay,uDither;
+      uniform sampler2D uImage,uStokes,uDiagnostic,uGlow,uStars;uniform vec2 uOutput;uniform float uExposure;uniform int uBand,uDisplay,uDither,uAddStars;
       ${filter}
       float aces1(float c){c=max(c,0.);return clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.,1.);}
       // Filmic curve on the brightest channel keeps channel ratios (hue), then
@@ -705,6 +719,7 @@
       }
       void main(){
         vec3 light=filtered(uImage,vUv).rgb,bloom=filtered(uGlow,vUv).rgb;
+        if(uAddStars==1)light=min(light+texture(uStars,vUv).rgb,vec3(6e4));
         vec3 rgb=tone((light+bloom)*uExposure);
         if(uBand!=0)rgb=falseColor(aces1(((light+bloom)*uExposure).r),uBand);
         if(uDisplay==1){
@@ -766,6 +781,7 @@
     const profileCache=new Map(),spectrumCache=new Map(),gpuJobs=[];
     let glowLevels=[],accumulationTargets=[],accumulationIndex=0,displayKey="",glowKey="",progressiveKey="",progressiveSamples=0;
     let skyTargets={},skyKey="",skyDeferred=false,skyLit=false,traceJitter=[0,0],skyNoiseTexture=null,skyInteractiveMs=null,traceYaw=0,skyTurn=0;
+    let skyCameraExtent,skyKillingEnergy;
     let refineTarget=null,refineValid=false,taaTargets=[],taaIndex=0,taaValid=false,taaFrame=0,volumeFence=null;
     let diagnosticRequested=false,diagnosticTimer=0,lastDiagnosticAt=-Infinity,budgetLevel=BUDGET_SCALES.length-1,gpuBudgetMs=null,gpuBudgetAt=0,gpuBudgetSamples=0,budgetSamplesUsed=0,budgetRegime="";
     // Scientific oracles keep their deterministic center ray unless they opt
@@ -792,7 +808,7 @@
       const key=[state.scene,state.model,state.spin,state.charge,verificationKey].join(":");
       if(key!==modelKey){
         modelKey=key;cachedModel=A.model(state);metrics.modelBuilds++;
-        if(Number.isFinite(verification.outerRadius))cachedModel={...cachedModel,outer:verification.outerRadius,computationalRadius:verification.outerRadius,initialObserverDistance:verification.outerRadius*4,skyRadius:verification.outerRadius*7.5};
+        if(Number.isFinite(verification.outerRadius))cachedModel={...cachedModel,outer:verification.outerRadius,computationalRadius:verification.outerRadius,skyRadius:Math.max(cachedModel.skyRadius,verification.outerRadius*A.domain.skyFactor)};
         if(Number.isFinite(verification.observerDistance))cachedModel={...cachedModel,initialObserverDistance:verification.observerDistance};
         if(Number.isFinite(verification.skyRadius))cachedModel={...cachedModel,skyRadius:verification.skyRadius};
       }return cachedModel;
@@ -814,17 +830,22 @@
       if(loading&&simulationKey===dataset){if(simulation)onDatasetReady?.(dataset,simulation.metadata);return loading;}
       const serial=++simulationSerial;simulationKey=dataset;simulation=null;continuation?.destroy();continuation=null;
       discardFluidTextures();historyFrameCount=0;fluidLayerCount=1;dynamicFrames.clear();invalidateFluidFrameCache();
-      metrics.dataStatus="loading";metrics.grmhdResolution=null;metrics.grmhdFrames=0;metrics.nativeDiagnostics=null;metrics.continuationStatus="loading";onStatus?.(dataset==="grmhd3d"?"正在校验和载入原生三维 GRMHD 快照…":"正在载入热流历史与持续求解器。");
-      loading=P.loadSimulation(dataset).then(data=>{
+      metrics.dataStatus="loading";metrics.dataError=null;metrics.grmhdResolution=null;metrics.grmhdFrames=0;metrics.nativeDiagnostics=null;metrics.continuationStatus="loading";onStatus?.(dataset==="grmhd3d"?"正在校验和载入原生三维 GRMHD 快照…":"正在载入热流历史与持续求解器。");
+      const layerLimit=gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS);
+      loading=P.loadSimulation(dataset,metadata=>{
+        if(disposed||serial!==simulationSerial)throw new Error("Superseded GRMHD load");
+        const slices=metadata.resolution[2]??1,frames=metadata.times.length+(slices>1?0:MAX_DYNAMIC_SLOTS);
+        if(frames>MAX_FLUID_FRAMES)throw new Error("GRMHD history and cache exceed the shader frame budget");
+        if(frames*slices>layerLimit){
+          metrics.dataError=`这组 GRMHD 数据需要 ${frames*slices} 层纹理，当前 GPU 最多支持 ${layerLimit} 层。请选择其他场景。`;
+          throw new Error(metrics.dataError);
+        }
+        if(metadata.spin!==m.spin||metadata.charge!==m.charge)throw new Error("GRMHD dataset and selected metric disagree");
+      }).then(data=>{
         if(disposed||serial!==simulationSerial)return;
         const {records,metadata}=data,n=records.length/RECORD_COMPONENTS,nextHistoryFrameCount=metadata.times.length;
         const nr=metadata.resolution[0],nt=metadata.resolution[1],np=metadata.resolution[2]??1,cells=nr*nt,cacheSlots=np>1?0:MAX_DYNAMIC_SLOTS,nextFluidLayerCount=(nextHistoryFrameCount+cacheSlots)*np;
-        // Validate the layer budget and record count before publishing the new
-        // object; a rejected dataset must never leave render() in GRMHD mode.
-        if(nextHistoryFrameCount+cacheSlots>MAX_FLUID_FRAMES)throw new Error("GRMHD history and cache exceed the shader frame budget");
-        if(nextFluidLayerCount>gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS))throw new Error(`三维历史需要 ${nextFluidLayerCount} 个纹理层，超出当前 GPU 能力`);
         if(n!==cells*np*nextHistoryFrameCount)throw new Error("GRMHD history has an unexpected record count");
-        if(metadata.spin!==m.spin||metadata.charge!==m.charge)throw new Error("GRMHD dataset and selected metric disagree");
         simulation=data;historyFrameCount=nextHistoryFrameCount;fluidLayerCount=nextFluidLayerCount;
         metrics.solverTextureBytes=3*cells*fluidLayerCount*RGBA_COMPONENTS*Float32Array.BYTES_PER_ELEMENT;metrics.solverCpuCacheBytes=cacheSlots*cells*RECORD_COMPONENTS*Float32Array.BYTES_PER_ELEMENT;metrics.historyCpuBytes=records.byteLength+(data.velocities?.byteLength??0);metrics.solverMemoryBytes=metrics.solverTextureBytes+metrics.solverCpuCacheBytes;metrics.totalDataMemoryBytes=metrics.solverMemoryBytes+metrics.historyCpuBytes;
         fluidTextures=Array.from({length:3},(_,field)=>{
@@ -857,7 +878,7 @@
           metrics.continuationStatus="unavailable";metrics.continuationFallback=true;onStatus?.("当前浏览器不支持持续求解，已回退到有限片段播放。");
         }
         onStatus?.("热流历史已载入；播放可继续生成 t>800 的状态。");onNeedsFrame();
-      }).catch(error=>{if(disposed||serial!==simulationSerial)return;loading=null;simulation=null;discardFluidTextures();historyFrameCount=0;fluidLayerCount=1;dynamicFrames.clear();invalidateFluidFrameCache();metrics.dataStatus="error";metrics.continuationStatus="unavailable";onStatus?.("GRMHD 历史未能载入，请选择热盘场景或刷新重试。");console.error("GRMHD history unavailable",error);onNeedsFrame();});return loading;
+      }).catch(error=>{if(disposed||serial!==simulationSerial)return;loading=null;simulation=null;discardFluidTextures();historyFrameCount=0;fluidLayerCount=1;dynamicFrames.clear();invalidateFluidFrameCache();metrics.dataStatus="error";metrics.dataError??="GRMHD 历史未能载入，请选择热盘场景或刷新重试。";metrics.continuationStatus="unavailable";onStatus?.(metrics.dataError);console.error("GRMHD history unavailable",error);onNeedsFrame();});return loading;
     }
     function upload(t,width,data){gl.bindTexture(gl.TEXTURE_2D,t);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,width,1,gl.RGBA,gl.FLOAT,data);}
     function uploadLayer(t,layer,data){gl.bindTexture(gl.TEXTURE_2D_ARRAY,t);gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,layer,HISTORY_WIDTH,HISTORY_WIDTH,1,gl.RGBA,gl.FLOAT,data);}
@@ -945,18 +966,19 @@
     // pixel; interactive frames cap it at one megapixel so the sky pass cannot
     // take the ray budget during a drag. The escape map itself stays RGBA32F
     // because a direction needs more than eleven bits to place a star.
-    function compositeSky(size,radianceImage,quality){
+    function renderSky(size,quality){
       const kind=quality?"quality":"interactive",key=[renderVersion,refineValid,kind,skyTurn,size.width,size.height].join(":");if(key===skyKey)return skyTargets[kind].images[0];
-      const fit=quality?1:Math.min(1,Math.sqrt(1e6/(size.width*size.height))),width=Math.max(1,Math.round(size.width*fit)),height=Math.max(1,Math.round(size.height*fit));
+      const fit=quality?1:Math.min(1,Math.sqrt(1e6/(size.width*size.height))),width=Math.max(1,Math.floor(size.width*fit)),height=Math.max(1,Math.floor(size.height*fit));
       let sky=skyTargets[kind];if(sky?.width!==width||sky?.height!==height){deleteTarget(sky);sky=skyTargets[kind]=createTarget(width,height,1,gl.RGBA16F);}
       skyNoiseTexture??=bakeSkyNoise();
       const p=skyProgram,started=performance.now();gl.bindFramebuffer(gl.FRAMEBUFFER,sky.fbo);gl.viewport(0,0,width,height);gl.useProgram(p.p);
-      sampler(p,"uImage",0,radianceImage);sampler(p,"uSkyMap",1,skyMapImage());sampler(p,"uSpectrum",2,spectrumTexture);
+      sampler(p,"uSkyMap",1,skyMapImage());sampler(p,"uSpectrum",2,spectrumTexture);
       gl.activeTexture(gl.TEXTURE3);gl.bindTexture(gl.TEXTURE_CUBE_MAP,skyNoiseTexture);gl.uniform1i(p.u.uSkyNoise,3);
       // Refined maps are traced on pixel centres. A single trace carries its own
       // jitter; an accumulated map carries the mean of the static pattern.
       let offset=traceJitter;
       if(accumulated()){offset=[0,0];for(let i=0;i<progressiveSamples;i++){offset[0]+=STATIC_JITTER[i][0]/progressiveSamples;offset[1]+=STATIC_JITTER[i][1]/progressiveSamples;}}
+      gl.uniform2fv(p.u.uCameraExtent,skyCameraExtent);gl.uniform4fv(p.u.uKillingEnergy,skyKillingEnergy);
       gl.uniform2f(p.u.uOffset,refineValid?0:offset[0]/target.width,refineValid?0:offset[1]/target.height);gl.uniform2f(p.u.uTurn,Math.cos(skyTurn),Math.sin(skyTurn));gl.uniform1f(p.u.uFootprint,verification.starFootprint===false?0:1);
       const query=startTiming();gl.drawArrays(gl.TRIANGLES,0,6);finishTiming(query,"sky",performance.now()-started,{interactive:!quality,regime:budgetRegime});skyKey=key;metrics.skyBuilds++;metrics.skyWidth=width;metrics.skyHeight=height;return sky.images[0];
     }
@@ -981,8 +1003,8 @@
     // texels of 2^(k+1) lines at 1080p. The total, .144, matches the energy of
     // the former two-ring kernel (.104 + .04).
     const GLOW_WEIGHTS=[.012,.024,.034,.03,.022,.013,.009];
-    function updateGlow(size,images){
-      const key=[renderVersion,skyTurn,size.width,size.height].join(":");if(key===glowKey)return;
+    function updateGlow(size,image,stars){
+      const key=[renderVersion,skyTurn,skyLit?metrics.skyBuilds:0,size.width,size.height].join(":");if(key===glowKey)return;
       // The base is 540 lines tall at any output above that, so level texels
       // stay a fixed fraction of the frame height.
       const levels=[];let height=Math.max(8,Math.min(size.height,540)),width=Math.max(8,Math.round(height*size.width/size.height));
@@ -992,7 +1014,9 @@
         glowLevels=levels.map(([w,h])=>({down:createTarget(w,h,1,gl.RGBA16F),up:createTarget(w,h,1,gl.RGBA16F)}));
       }
       const started=performance.now(),query=startTiming(),pass=(target,program)=>{gl.bindFramebuffer(gl.FRAMEBUFFER,target.fbo);gl.viewport(0,0,target.width,target.height);gl.useProgram(program.p);};
-      pass(glowLevels[0].down,glowPrefilterProgram);sampler(glowPrefilterProgram,"uImage",0,images[0]);gl.uniform2f(glowPrefilterProgram.u.uLevel,glowLevels[0].down.width,glowLevels[0].down.height);gl.drawArrays(gl.TRIANGLES,0,6);
+      pass(glowLevels[0].down,glowPrefilterProgram);sampler(glowPrefilterProgram,"uImage",0,image);
+      if(stars)sampler(glowPrefilterProgram,"uStars",1,stars);else gl.uniform1i(glowPrefilterProgram.u.uStars,0);
+      gl.uniform1i(glowPrefilterProgram.u.uAddStars,stars?1:0);gl.uniform2f(glowPrefilterProgram.u.uLevel,glowLevels[0].down.width,glowLevels[0].down.height);gl.drawArrays(gl.TRIANGLES,0,6);
       for(let k=1;k<glowLevels.length;k++){const from=glowLevels[k-1].down;pass(glowLevels[k].down,glowDownProgram);sampler(glowDownProgram,"uImage",0,from.images[0]);gl.uniform2f(glowDownProgram.u.uTexel,1/from.width,1/from.height);gl.drawArrays(gl.TRIANGLES,0,6);}
       for(let k=glowLevels.length-1;k>=0;k--){
         const level=glowLevels[k],coarser=glowLevels[k+1]?.up;pass(level.up,glowUpProgram);
@@ -1142,6 +1166,12 @@
       gl.bindFramebuffer(gl.FRAMEBUFFER,(refine?ensureRefineTarget(outWidth,outHeight):target).fbo);gl.viewport(0,0,outWidth,outHeight);gl.useProgram(p.p);
       gl.uniform3fv(u.uOrigin,camera.position);gl.uniform4fv(u.uObserver,camera.u);gl.uniform4fv(u.uRight,camera.basis[0]);gl.uniform4fv(u.uUp,camera.basis[1]);gl.uniform4fv(u.uForward,camera.basis[2]);
       const lens=(Number.isFinite(state.flightLens)?Math.min(size.width,size.height)*.028*state.flightLens/camera.r:size.scale)*(camera.framingScale??1);
+      if(skyLit&&!refine&&!continuing){
+        // The time covector on the three screen axes and the past-pointing
+        // observer determines every pixel's p_t. An axial turn preserves it.
+        skyKillingEnergy=[...camera.basis.map(axis=>R.lower(axis,camera.g)[3]),-R.lower(camera.u,camera.g)[3]];
+        skyCameraExtent=[size.width/(lens*camera.r),size.height/(lens*camera.r)];
+      }
       // One output pixel spans 1/(lens*r) radians of view, so this converts the
       // drift's screen-space tolerance into an azimuth quantum. A fixed angle
       // instead would lurch by a large fraction of the viewport at wide framing.
@@ -1248,13 +1278,21 @@
       // Finish static sampling before reading diagnostics. Active playback reads
       // at a bounded cadence; its counters always retain the originating version.
       if(goal===1||progressiveSamples===goal)queueDiagnostic(quality);
-      const nextDisplayKey=[renderVersion,skyTurn,state.exposure,state.band,state.display,size.width,size.height].join(":");
+      // A horizontal drag reuses the refined disk, but the moving star field
+      // still has an interactive pixel budget. At release rebuild the sky and
+      // its bloom even when the final azimuth matches the last drag event.
+      const fullSizeSky=skyLit&&refined&&!state.interacting;
+      const nextDisplayKey=[renderVersion,skyTurn,fullSizeSky&&size.width*size.height>1e6,state.exposure,state.band,state.display,size.width,size.height].join(":");
       metrics.frameMs=ema;metrics.budgetScale=budgetScale;
       if(nextDisplayKey===displayKey)return;
-      let images=displayImages();if(skyLit)images=[compositeSky(size,images[0],refined),images[1],images[2]];
-      updateGlow(size,images);
+      // Both resolutions share the same disk sampling path. Scaling the sky
+      // on a horizontal drag must never resample or quantize the disk rim.
+      const images=displayImages(),stars=skyLit?renderSky(size,fullSizeSky):null;
+      updateGlow(size,images[0],stars);
       const compositeStarted=performance.now();gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,size.width,size.height);gl.useProgram(displayProgram.p);
       sampler(displayProgram,"uImage",0,images[0]);sampler(displayProgram,"uStokes",1,images[1]);sampler(displayProgram,"uDiagnostic",2,target.images[2]);sampler(displayProgram,"uGlow",3,glowImage());
+      if(stars)sampler(displayProgram,"uStars",4,stars);else gl.uniform1i(displayProgram.u.uStars,0);
+      gl.uniform1i(displayProgram.u.uAddStars,stars?1:0);
       const displayGain=A.scenes[state.scene]?.displayGain||1;
       // Exposure only composites existing float buffers and never rebuilds the
       // model, disk/spectrum table, observer or geodesics.

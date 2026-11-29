@@ -7,11 +7,15 @@ require('../dist/relativity.js');require('../dist/astrophysics.js');require('../
 const R=globalThis.BlackHoleRelativity,A=globalThis.BlackHoleAstrophysics,P=globalThis.BlackHolePlasma;
 const near=(a,b,t=1e-9)=>assert.ok(Math.abs(a-b)<t,`${a} != ${b} (tolerance ${t})`);
 const relative=(a,b,t=1e-6)=>near(a/b,1,t);
-// All-view image convergence reaches the configured cap because cold edge-on
-// foreground columns remain significant. The production camera starts at 4R.
-assert.equal(A.domain.selectedRadius,2048);
+// A domain comparison varies only the source extent, never the camera event.
+// The reference extends beyond the observer to test possible far-side opacity.
+assert.equal(A.domain.selectedRadius,8192);
 const productionDomain=A.model({scene:'quasar',model:'kerr',spin:.65,charge:0});
-assert.equal(productionDomain.computationalRadius,2048);assert.equal(productionDomain.initialObserverDistance,8192);
+assert.equal(productionDomain.computationalRadius,8192);assert.equal(productionDomain.initialObserverDistance,8192);
+assert.equal(productionDomain.skyRadius,15360);
+const extendedDomain=A.model({scene:'quasar',model:'kerr',spin:.65,charge:0},{computationalRadius:16384});
+assert.equal(extendedDomain.computationalRadius,16384);assert.equal(extendedDomain.initialObserverDistance,productionDomain.initialObserverDistance);
+assert.ok(extendedDomain.skyRadius>extendedDomain.outer);
 
 // Published limits are independent oracles, rather than copies of the formula.
 near(R.isco(0),6);near(R.isco(.95),1.9372378781396629,1e-10);
@@ -80,7 +84,7 @@ for(const scene of ['quasar','stellar','retrograde','extreme','charged']){
  for(const kind of ['static','infall'])for(const r of [m.initialObserverDistance,80,20,Math.max(A.minimumRadius(m,kind),m.horizon*1.05),A.minimumRadius(m,kind)]){
   const zoom=A.zoomForRadius(r,m,kind),pose=A.camera({zoom,viewZoom:zoom,tilt:18,yaw:0,observer:kind},m);
   relative(pose.r,r,2e-8);near(pose.fade,0);near(R.metricDot(pose.u,pose.u,pose.g),-1,1e-8);
-  near(pose.initialObserverDistance,m.outer*4);assert.ok(pose.skyRadius>m.initialObserverDistance);
+  near(pose.initialObserverDistance,8192);assert.ok(pose.skyRadius>m.initialObserverDistance);
  }
 }
 
@@ -98,8 +102,8 @@ for(const scene of ['m87','sgrA','jet']){const m=A.model({scene,...A.scenes[scen
 // boundary. The exact ISCO sample prevents circular/infall interpolation from
 // smearing a very small retrograde injection speed across the junction.
 for(const spin of [-.9,0,.65,.998]){
- const m=A.model({scene:'quasar',model:'kerr',spin,charge:0},{computationalRadius:2048}),profile=A.diskProfile(m),dense=A.diskProfile(m,8192);
- const coarseFlux=A.fluxFactors(spin,0,2048),denseFlux=A.fluxFactors(spin,0,2048,8192);
+ const m=A.model({scene:'quasar',model:'kerr',spin,charge:0}),profile=A.diskProfile(m),dense=A.diskProfile(m,8192);
+ const coarseFlux=A.fluxFactors(spin,0,m.outer),denseFlux=A.fluxFactors(spin,0,m.outer,8192);
  for(let i=0;i<128;i++){
   const r=m.isco*(m.outer/m.isco)**((i+.5)/128),sample=A.profileAt(profile,r),reference=A.profileAt(dense,r);
   sample.forEach((v,j)=>relative(v,reference[j],.001));

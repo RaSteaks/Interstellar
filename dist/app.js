@@ -24,7 +24,6 @@
   let frame = 0;
   let lastTime = 0;
   let contextLost = false;
-  let flightStage = "observe";
   let size = { width: 1, height: 1, dpr: 1, scale: 1 };
   // Start at full idle speed unless the system requests no automatic camera motion.
   let driftAngle = 0, driftRate = reducedMotion.matches?0:1, driftUntil = null;
@@ -177,7 +176,7 @@
     frame=0;
     // Hidden-page suspension and bounded elapsed time avoid jumps after returning to the page.
     const elapsed=Math.max(0,Math.min((now-lastTime)/1000,.05));
-    const observationModel=astrophysics.model(state),movie=observationModel.recorded,dataLabel=observationModel.flow==="grmhd3d"?"三维 GRMHD":"热流",ready=!movie||renderer.metrics?.dataStatus==="ready",availableTime=renderer.metrics?.latestSimulationTime??renderer.metrics?.historyEndTime??800,continuationStatus=renderer.metrics?.continuationStatus,terminalFallback=movie&&["unavailable","failed","finite-3d"].includes(continuationStatus);
+    const observationModel=astrophysics.model(state),movie=observationModel.recorded,ready=!movie||renderer.metrics?.dataStatus==="ready",availableTime=renderer.metrics?.latestSimulationTime??renderer.metrics?.historyEndTime??800,continuationStatus=renderer.metrics?.continuationStatus,terminalFallback=movie&&["unavailable","failed","finite-3d"].includes(continuationStatus);
     let terminalMessage="持续求解已停止，已暂停在最后有效画面。";
     if(continuationStatus==="unavailable")terminalMessage="持续求解不可用，已暂停在有限片段末时刻。";
     else if(continuationStatus==="finite-3d")terminalMessage="已到三维计算历史末时刻；请继续运行独立求解器并更新快照。";
@@ -220,18 +219,22 @@
       const advanced=navigation.driftStep(driftAngle,driftRate,elapsed,suppressed);
       driftAngle=advanced.angle;driftRate=advanced.rate;state.drift=driftAngle;
     }
-    if(flight.stage!==flightStage){
-      flightStage=flight.stage;
-      flightStatus.hidden=flightStage!=="approach"&&flightStage!=="inside";
-      flightStatus.textContent=!renderer.physical?"兼容粒子投影 · 未计算视界内观察":flightStage==="inside"?"已跨越外视界 · 外界光仍可抵达 · Esc 返回":state.observer==="static"?"接近静止观察极限 · 可切换自由落体":"沿自由落体轨迹接近视界 · Esc 返回";
+    lastTime=now;
+    try {renderer.draw(elapsed);}
+    catch(error){
+      // WebGL can lose the context during an allocation, before dispatching
+      // webglcontextlost. The recovery handler owns that frame and its retry.
+      if(renderer.physical&&canvas.getContext("webgl2").isContextLost())return;
+      throw error;
     }
-    lastTime=now;renderer.draw(elapsed);
     updateTimingReadout();
-    if(movie&&renderer.metrics?.dataStatus!=="ready"){flightStatus.hidden=false;flightStatus.textContent=renderer.metrics?.dataStatus==="error"?`${dataLabel}历史未能载入 · 展开控制选择热盘或刷新重试`:`正在载入${dataLabel}历史…`;}
-    else if(movie&&renderer.metrics?.continuationStatus==="unavailable"){flightStatus.hidden=false;flightStatus.textContent="持续求解不可用 · 已回退到有限片段播放";}
-    else if(movie&&renderer.metrics?.continuationStatus==="failed"){flightStatus.hidden=false;flightStatus.textContent="持续求解已停止 · 保留最后有效画面";}
-    else if(movie&&state.waitingForData){flightStatus.hidden=false;flightStatus.textContent=`等待热流数据 · 最新完整状态 t=${(renderer.metrics?.latestSimulationTime??availableTime).toFixed(0)}`;}
-    else flightStatus.hidden=flightStage!=="approach"&&flightStage!=="inside";
+    const message=observationMessage(observationModel,flight);
+    // The overlay is also a live region. A stationary explanation only needs
+    // one announcement, even while the sky or simulation keeps animating.
+    if(flightStatus.textContent!==message){
+      flightStatus.textContent=message;
+      flightStatus.hidden=!message;
+    }
     updateSampleReadout();
     updateSolverReadout(movie,renderer.metrics);
     if(movie&&renderer.metrics?.movieEnded&&!state.paused){
@@ -241,6 +244,25 @@
     }
     // Interior observers still receive light. No cinematic opacity parks them.
     if((moving||!state.paused)&&!document.hidden&&!contextLost&&!frame)frame=requestAnimationFrame(animate);
+  }
+  function observationMessage(model,flight) {
+    if(model.recorded){
+      const metrics=renderer.metrics,dataLabel=model.flow==="grmhd3d"?"三维 GRMHD":"热流";
+      if(metrics.dataStatus==="error")return metrics.dataError||`${dataLabel}历史未能载入 · 展开控制选择热盘或刷新重试`;
+      if(metrics.dataStatus!=="ready")return `正在载入${dataLabel}历史…`;
+      if(metrics.continuationStatus==="unavailable")return "持续求解不可用 · 已回退到有限片段播放";
+      if(metrics.continuationStatus==="failed")return "持续求解已停止 · 保留最后有效画面";
+      if(state.waitingForData)return `等待热流数据 · 最新完整状态 t=${(metrics.latestSimulationTime??metrics.historyEndTime).toFixed(0)}`;
+    }
+    if(flight.stage==="inside"||flight.stage==="approach"){
+      if(!renderer.physical)return "兼容粒子投影 · 未计算视界内观察";
+      if(flight.stage==="inside")return "已跨越外视界 · 外界光仍可抵达 · Esc 返回";
+      return state.observer==="static"?"接近静止观察极限 · 可切换自由落体":"沿自由落体轨迹接近视界 · Esc 返回";
+    }
+    if(renderer.physical&&model.flow==="thermal"&&!model.diskOuterRadius&&flight.r===model.initialObserverDistance&&state.tilt===0&&state.band==="visible"&&state.display==="intensity"){
+      return "正侧视时，前景盘气体遮挡内盘。上下拖动画面可改变盘面仰角。";
+    }
+    return "";
   }
   function requestRender() {
     if(frame||document.hidden||!renderer||contextLost)return;
@@ -282,14 +304,15 @@
   function updateSolverReadout(recorded,metrics={}) {
     const readout=document.querySelector("#solver-readout");readout.hidden=!recorded;if(!recorded)return;
     const stateLabel={loading:"初始化",ready:"持续求解",computing:"计算中",backpressure:"等待缓存消费",paused:"求解暂停",unavailable:"有限片段回退",failed:"求解失败","finite-3d":"全局三维 GRMHD 历史"}[metrics.continuationStatus]||"持续求解准备中";
-    document.querySelector("#solver-status").textContent=stateLabel;
+    document.querySelector("#solver-status").textContent=metrics.dataStatus==="error"?"历史未能载入":stateLabel;
     const ready=metrics.dataStatus==="ready";
     document.querySelector("#solver-grid").textContent=ready?`${metrics.grmhdResolution.join(" × ")} · ${metrics.grmhdFrames} 个计算快照`:"网格与历史待校验";
     document.querySelector("#solver-latest").textContent=ready?`最新 t=${metrics.latestSimulationTime.toFixed(0)}`:"等待计算数据";
     document.querySelector("#solver-observation").textContent=ready?`观测 t=${(metrics.observationTime??metrics.simulationTime??350).toFixed(0)}`:"观测时刻待选定";
     document.querySelector("#solver-rate").textContent=metrics.continuationStatus==="finite-3d"?"独立原生求解器":`${(metrics.solverStepRate??0).toFixed(1)} GM/c³/s`;
     document.querySelector("#solver-history").textContent=metrics.continuationStatus==="finite-3d"?"有限三维快照 · 不外推未计算时刻":metrics.historyMissing?"光路历史缺失 · 仅使用缓存窗口":"历史完整";
-    if(metrics.continuationStatus==="unavailable")document.querySelector("#solver-history").textContent="有限片段回退 · 不宣称持续求解";
+    if(!ready)document.querySelector("#solver-history").textContent=metrics.dataStatus==="error"?"无可用计算历史":"历史待校验";
+    else if(metrics.continuationStatus==="unavailable")document.querySelector("#solver-history").textContent="有限片段回退 · 不宣称持续求解";
     const diagnostics=metrics.solverDiagnostics;
     document.querySelector("#solver-diagnostics").textContent=diagnostics?.length>=8?`质量 ${(diagnostics[4]*100).toFixed(3)}% · 内能 ${(diagnostics[5]*100).toFixed(3)}% · 坐标 divB~${diagnostics[6].toExponential(1)} · u漂移 ${diagnostics[7].toExponential(1)}`:"守恒与约束诊断等待中";
     if(metrics.nativeDiagnostics)document.querySelector("#solver-diagnostics").textContent=`原生 divB ${metrics.nativeDiagnostics.maxDivB.toExponential(1)} · 四速度误差 ${metrics.nativeDiagnostics.maxVelocityNormError.toExponential(1)}`;
@@ -501,9 +524,14 @@
     if(!Object.hasOwn(edits,event.key))return;event.preventDefault();markDriftInteraction();applySettings(edits[event.key]);
   });
   if(renderer.kind==="webgl") {
-    surface.addEventListener("webglcontextlost",event=>{event.preventDefault();gestures.cancel();contextLost=true;if(frame)cancelAnimationFrame(frame);frame=0;state.paused=true;updateUI("图形画面暂时中断，正在等待恢复。");});
+    surface.addEventListener("webglcontextlost",event=>{
+      event.preventDefault();contextLost=true;gestures.cancel();if(frame)cancelAnimationFrame(frame);frame=0;state.paused=true;
+      // The restored context cannot delete handles from the lost generation.
+      // Stop its worker and pending GPU polling before building the replacement.
+      renderer.dispose();updateUI("图形画面暂时中断，正在等待恢复。");
+    });
     surface.addEventListener("webglcontextrestored",()=>{
-      try {renderer.dispose?.();const restored=createWebGLRenderer();if(!restored)throw new Error("Renderer restoration unavailable");renderer=restored;contextLost=false;updateUI("画面已恢复，点击播放继续观测。");requestRender();}
+      try {const restored=createWebGLRenderer();if(!restored)throw new Error("Renderer restoration unavailable");renderer=restored;contextLost=false;updateUI("画面已恢复，点击播放继续观测。");requestRender();}
       catch {status.textContent="画面未能恢复，请刷新页面重试。";shell.open=true;}
     });
   }

@@ -3,12 +3,11 @@
 (() => {
   const R=globalThis.BlackHoleRelativity;
   const C=Object.freeze({c:299792458,G:6.67430e-11,h:6.62607015e-34,k:1.380649e-23,sigma:5.670374419e-8,solarMass:1.98847e30,proton:1.67262192369e-27,thomson:6.6524587321e-29});
-  // The selected hot-disk boundary is an image-convergence policy, not a
-  // physical disk edge. GRMHD keeps the finite boundary of its recorded cells.
-  // Adjacent-domain images reach the cap: exactly edge-on gray-atmosphere
-  // foreground columns remain unconverged at 2048 rg. Keep the real opacity
-  // and report that limitation instead of tapering or shrinking the disk.
-  const domain=Object.freeze({initialRadius:128,maximumRadius:2048,selectedRadius:2048,observerFactor:4,skyFactor:1.875,radialSamples:2048});
+  // Extend the analytic atmosphere all the way to the original observer. Even
+  // optically cold outer annuli absorb the inner disk at grazing incidence.
+  // The larger reference domain tests that numerical truncation independently
+  // of the observer event; it does not move the observer farther away.
+  const domain=Object.freeze({initialRadius:128,maximumRadius:16384,selectedRadius:8192,observerDistance:8192,skyFactor:1.875,radialSamples:2048});
   const caches={models:new Map(),flux:new Map(),profiles:new Map(),spectra:new Map(),worldlines:new Map(),cameras:new Map()},cacheStats={models:0,flux:0,profiles:0,spectra:0,worldlines:0,cameras:0};
   function cached(kind,key,build,limit=32){
     const cache=caches[kind];if(cache.has(key)){const value=cache.get(key);cache.delete(key);cache.set(key,value);return value;}
@@ -41,10 +40,11 @@
     // starts outside the source rather than inside an extended glowing disk.
     const outer=scene.flow==="thermal"?(scene.diskOuterRadius??R.clamp(computationalRadius,domain.initialRadius,domain.maximumRadius)):(scene.outerRadius??40);
     return cached("models",[state.scene,kind,a,q,outer].join(":"),()=>{
-      const h=R.horizon(a,q),rg=C.G*scene.mass*C.solarMass/C.c**2,initialObserverDistance=scene.startRadius??(scene.flow==="thermal"?domain.observerFactor*outer:80);
+      const h=R.horizon(a,q),rg=C.G*scene.mass*C.solarMass/C.c**2,initialObserverDistance=scene.startRadius??(scene.flow==="thermal"?domain.observerDistance:80);
       // A near-hole observer still needs the full emitting domain and a sky
       // outside that domain; moving the camera must not shrink the source.
-      const sourceExtent=scene.flow==="thermal"?domain.observerFactor*outer:scene.flow==="grmhd3d"?2*outer:0;
+      // The prescribed orbital disk uses its original sky and lens calibration.
+      const sourceExtent=scene.diskOuterRadius?4*outer:scene.flow==="grmhd3d"?2*outer:outer;
       const skyRadius=Math.max(initialObserverDistance,sourceExtent)*domain.skyFactor;
       return Object.freeze({...scene,recorded:scene.flow==="grmhd"||scene.flow==="grmhd3d",model:kind,spin:a,charge:q,isco:R.isco(a,q),horizon:h.outer,innerHorizon:h.inner,outer,computationalRadius:outer,initialObserverDistance,skyRadius,rg,timeUnit:rg/C.c,
       // Dimensionless mdot uses L_Edd/(0.1 c²). Expose this convention in notes.

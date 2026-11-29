@@ -18,17 +18,29 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
   gpu.on('pageerror',e=>report.errors.push(e.message));
   await gpu.goto(base+'/checks/physical-browser.html');await gpu.waitForFunction(()=>window.result);
   for(const options of [
-   {scene:'quasar'},{scene:'stellar'},{scene:'m87',display:'linear'},{scene:'sgrA',display:'circular'},{scene:'jet'},
+   {scene:'quasar'},{scene:'stellar'},{scene:'stellar',display:'linear'},{scene:'plunge',band:'bolometric',display:'linear'},{scene:'quasar',band:'radio',display:'linear'},{scene:'m87',display:'linear'},{scene:'sgrA',display:'circular'},{scene:'jet'},
    {scene:'retrograde'},{scene:'extreme'},{scene:'charged'},{scene:'charged',model:'reissner',spin:0,charge:.8},{scene:'quasar',model:'schwarzschild',spin:0},{scene:'isolated'},
    {scene:'quasar',observer:'infall',viewZoom:12},{scene:'isolated',observer:'infall',viewZoom:12},{scene:'hotspot',time:8}
   ]) {
    const result=await gpu.evaluate(o=>runPhysicalCase(o),options);
    assert.equal(result.finite,true);assert.equal(result.unfinishedRays,0);assert.equal(result.invalidRays,0);
+   assert.ok(result.stokesIntensityError<2e-5,JSON.stringify({options,stokesIntensityError:result.stokesIntensityError}));
    assert.ok(result.light>0);assert.ok(result.polarizationError<1e-5);assert.equal(result.horizonFade,0);
    if(['m87','sgrA','jet'].includes(options.scene)){assert.equal(result.dataStatus,'ready');assert.ok(result.polarizationMaximum>.01);}
    if(options.viewZoom===12)assert.ok(result.observerDistance<(await gpu.evaluate(()=>BlackHoleAstrophysics.model(caseState))).horizon);
    report.gpu.push(result);console.log('GPU PASS',options.scene,options.viewZoom||1,result.raySamples);
   }
+  const frequency=await gpu.evaluate(()=>probeSkyFrequency());
+  for(const c of frequency.cases){
+   assert.ok(c.direct.value>60);assert.equal(c.progressive.samples,4);assert.ok(c.refined.refined>0);
+   for(const sample of [c.single,c.progressive,c.refined]){assert.equal(sample.error,0);assert.ok(Math.abs(c.direct.value-sample.value)<=2,JSON.stringify(c));}
+  }
+  assert.ok(frequency.interior[0].energy<0&&frequency.interior[0].energy>-.01);assert.equal(frequency.interior[0].deferred.value,0);
+  assert.ok(frequency.interior[1].energy>0&&frequency.interior[1].direct.value>0,JSON.stringify(frequency.interior));
+  for(const i of frequency.interior){assert.equal(i.deferred.error,0);assert.ok(Math.abs(i.direct.value-i.deferred.value)<=2,JSON.stringify(i));}
+  const low=frequency.lowEnergy;assert.ok(low.energy>0&&low.energy<.04&&low.direct.value>50&&low.direct.value<230,JSON.stringify(low));
+  assert.ok(Math.abs(low.direct.value-low.deferred.value)<=2&&low.deferred.error===0,JSON.stringify(low));
+  report.skyFrequency=frequency;
   const deferred=await gpu.evaluate(()=>compareDeferredSky());
   assert.equal(deferred.inLoop,false);assert.equal(deferred.deferred,true);assert.ok(deferred.lit>100,JSON.stringify(deferred));
   assert.ok(deferred.differing<=deferred.lit*.002&&deferred.maximum<=24,JSON.stringify(deferred));
@@ -102,8 +114,13 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
   // check covers the same keyboard/focus path as a person using the panel.
   const openGroup=async id=>{const group=page.locator(`#${id}`);if(await group.getAttribute('open')===null)await group.locator('summary').click();};
   let obs=await observe();assert.equal(obs.render.mode,'webgl2-volume-grrt');assert.equal(obs.controlsExpanded,false);assert.equal(obs.paused,true);
-  assert.equal(obs.tilt,8);assert.equal(obs.presetCustomized,false);assert.ok(obs.computationalRadius>=128);assert.equal(obs.initialObserverDistance,obs.computationalRadius*4);
+  assert.equal(obs.tilt,8);assert.equal(obs.presetCustomized,false);assert.equal(obs.computationalRadius,8192);assert.equal(obs.initialObserverDistance,8192);
   assert.equal(await page.locator('#controls button').first().isVisible(),false);
+  await configure({tilt:0});
+  await page.waitForFunction(()=>observationTools.get_observation.execute({}).render.progressiveSamples===4&&document.querySelector('#flight-status').textContent.includes('内盘'));
+  assert.equal(await page.locator('#flight-status').isVisible(),true);
+  await page.screenshot({path:path.join(output,'quasar-edge-on.png')});
+  await configure({tilt:8});await page.waitForFunction(()=>document.querySelector('#flight-status').hidden);
   await page.locator('.control-toggle').click();assert.equal(await page.locator('#scene-choice').isVisible(),true);
   // Visibility must follow the native hidden attribute, not just its DOM value.
   assert.equal(await page.locator('#solver-readout').isVisible(),false);
@@ -186,7 +203,7 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
   await fallback.locator('.control-toggle').click();assert.equal(await fallback.locator('#tilt-value').textContent(),'8°');await fallback.locator('#reset').click();assert.equal(await fallback.locator('#tilt-value').textContent(),'8°');await fallback.keyboard.press('Escape');assert.equal(await fallback.locator('.control-shell').getAttribute('open'),null);
   await fallback.screenshot({path:path.join(output,'canvas-fallback.png')});report.ui.push({name:'forced Canvas fallback, honest limits and reset'});await fallback.close();
   assert.deepEqual(report.errors,[]);report.passed=true;
-  console.log('PASS: 14 actual GPU cases, float32 coefficient oracles, causal movie changes, exposure invariance, production controls, atomic validation, interior observer, proper-time journey, reduced motion, short desktop layout and Canvas fallback.');
+  console.log('PASS: '+report.gpu.length+' actual GPU cases, float32 coefficient oracles, causal movie changes, exposure invariance, production controls, atomic validation, interior observer, proper-time journey, reduced motion, short desktop layout and Canvas fallback.');
  }catch(error){report.failure=error.stack;throw error;}
  finally {fs.writeFileSync(path.join(output,'report.json'),JSON.stringify(report,null,2)+'\n');await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

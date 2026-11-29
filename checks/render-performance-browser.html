@@ -92,6 +92,41 @@ window.runRenderPerformanceChecks=async function(){
     assert(engine.metrics.glowBuilds>before.glowBuilds,"Camera change did not refresh cached glow");
     report.checks.push({name:"unchanged scene stops GPU work; exposure only composites; camera invalidates trace/glow",before,after:snapshot()});
 
+    // Exercise the production yaw-reuse path above the one-megapixel threshold.
+    // Releasing at the same azimuth must restore full detail without a new ray.
+    await create({density:16000},{});canvas.width=1600;canvas.height=900;draw();settle();
+    const settledSky=snapshot();state.interacting=true;state.yaw+=.2;draw();
+    const movingSky=snapshot();
+    // This central patch covers the shadow and opaque disk rim. Compare at
+    // the same azimuth across release, including the actual display composite.
+    const rimWidth=320,rimHeight=240,dragPixels=new Uint8Array(rimWidth*rimHeight*4),releasedPixels=new Uint8Array(dragPixels.length);
+    gl.readPixels(640,330,rimWidth,rimHeight,gl.RGBA,gl.UNSIGNED_BYTE,dragPixels);
+    assert(movingSky.skyWidth*movingSky.skyHeight<=1e6,"Horizontal drag exceeded the sky pixel cap");
+    assert(movingSky.skyBuilds>settledSky.skyBuilds&&movingSky.turnReuses>settledSky.turnReuses,"Drag did not rotate the cached escape directions");
+    state.interacting=false;draw();const releasedSky=snapshot();
+    gl.readPixels(640,330,rimWidth,rimHeight,gl.RGBA,gl.UNSIGNED_BYTE,releasedPixels);
+    // Only the disk is invariant. Background stars can move light between
+    // neighbouring display pixels when their footprint changes. Select opaque
+    // disk edges using the real escape coverage and a local display gradient.
+    const field=engine.readback({display:true});
+    let rimMaxDifference=0,rimPixels=0;
+    for(let y=1;y<rimHeight-1;y++)for(let x=1;x<rimWidth-1;x++){
+      const i=4*(y*rimWidth+x),gradient=Math.max(Math.abs(releasedPixels[i+4]-releasedPixels[i-4]),Math.abs(releasedPixels[i+4*rimWidth]-releasedPixels[i-4*rimWidth]));
+      if(gradient<8)continue;
+      const sx=(x+640+.5)*field.width/canvas.width-.5,sy=(y+330+.5)*field.height/canvas.height-.5;
+      const x0=Math.floor(sx),y0=Math.floor(sy);
+      const coverage=[0,1,field.width,field.width+1].some(offset=>field.sky[(y0*field.width+x0+offset)*4+3]>1e-7);
+      if(coverage)continue;
+      rimPixels++;
+      for(let channel=0;channel<3;channel++)rimMaxDifference=Math.max(rimMaxDifference,Math.abs(dragPixels[i+channel]-releasedPixels[i+channel]));
+    }
+    assert(rimPixels>100&&rimMaxDifference<=2,"Refined disk rim changed during a sky-only resize: "+JSON.stringify({rimPixels,rimMaxDifference}));
+    assert(releasedSky.skyWidth===canvas.width&&releasedSky.skyHeight===canvas.height,"Release did not restore the full sky resolution");
+    assert(releasedSky.skyBuilds===movingSky.skyBuilds+1&&releasedSky.glowBuilds===movingSky.glowBuilds+1,"Release did not refresh the full sky and its glow");
+    assert(releasedSky.geodesicBuilds===settledSky.geodesicBuilds&&releasedSky.refineBuilds===settledSky.refineBuilds&&releasedSky.progressiveSamples===4,"The sky transition invalidated the settled disk");
+    clearCalls();draw();assert(calls.draws.length===0,"Settled sky kept drawing after release");
+    report.checks.push({name:"horizontal drag caps the sky and restores it at the same azimuth without retracing",movingSize:[movingSky.skyWidth,movingSky.skyHeight],releasedSize:[releasedSky.skyWidth,releasedSky.skyHeight],traceBuilds:releasedSky.geodesicBuilds,rimPixels,rimMaxDifference});
+
     await create({}, {rayBudget:16000,disableTimers:true,forceProgressive:true,progressiveSamples:4});settle();
     assert(engine.metrics.progressiveSamples===4,"Static scene did not accumulate four subpixel samples");
     const accumulated=engine.readback({display:true}),completed=snapshot();validate(accumulated);clearCalls();
@@ -185,9 +220,9 @@ window.runRenderPerformanceChecks=async function(){
     // A fixed viewport and requested density must map each discrete budget
     // level to stable dimensions, rather than continually reallocating them.
     await create({paused:false,interacting:true,density:64000},{});clearCalls();
-    const budgetSamples=[],dimensionsByLevel=new Map();
+    const budgetSamples=[],dimensionsByLevel=new Map(),initialTraceBuilds=engine.metrics.geodesicBuilds;
     for(let i=0;i<24;i++){
-      state.yaw+=.025;draw();await sleep(15);
+      state.tilt+=.125;draw();await sleep(15);
       const m=engine.metrics,dimensions=[m.traceWidth,m.traceHeight];
       assert(Number.isInteger(m.budgetLevel)&&m.budgetLevel>=0,"Adaptive budget is not a discrete level");
       assert(m.raySamples===dimensions[0]*dimensions[1]&&m.raySamples<=64000,"Adaptive budget exceeded the requested ray cap");
@@ -196,12 +231,13 @@ window.runRenderPerformanceChecks=async function(){
       dimensionsByLevel.set(m.budgetLevel,dimensions);
       budgetSamples.push({level:m.budgetLevel,source:m.budgetTimingSource,rays:m.raySamples,dimensions,traceMs:m.traceMs,frameMs:m.frameMs});
     }
+    assert(engine.metrics.geodesicBuilds>=initialTraceBuilds+24,"Budget calibration reused old traces");
     if(report.device.timerQueries)await waitFor(()=>{draw();return engine.metrics.budgetTimingSource==="gpu-query";},"Supported GPU timer never became the adaptive budget source");
     const calibrationSource=engine.metrics.budgetTimingSource;let disjointSource=null,recoveredSource=null;
     if(report.device.timerQueries){
-      forceDisjoint=true;state.yaw+=.025;draw();
+      forceDisjoint=true;state.tilt+=.125;draw();
       await waitFor(()=>{draw();return engine.metrics.budgetTimingSource==="frame-wall";},"GPU disjoint did not invalidate the calibrated controller estimate");
-      disjointSource=engine.metrics.budgetTimingSource;forceDisjoint=false;state.yaw+=.025;draw();
+      disjointSource=engine.metrics.budgetTimingSource;forceDisjoint=false;state.tilt+=.125;draw();
       await waitFor(()=>{draw();return engine.metrics.budgetTimingSource==="gpu-query";},"Real GPU timing did not recover after disjoint ended");
       recoveredSource=engine.metrics.budgetTimingSource;
     }

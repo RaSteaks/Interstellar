@@ -158,7 +158,9 @@ h2 { font-size: 16px; font-weight: 600; line-height: 1.4; }
   .panel-code, .panel-subtitle { display: none; }
   .panel-title { min-height: 24px; margin-top: 2px; }
   .preset-choice { margin-top: 10px; }
-  .choice select { min-height: 46px; font-size: 16px; }
+  /* WebKit's native select can substitute its intrinsic min-height. An
+     explicit height preserves the mobile hit area and the native picker. */
+  .choice select { height: 2.875em; min-height: 46px; font-size: 16px; }
   /* Opaque mobile chrome avoids a full-sheet backdrop filter while scrolling;
      readable native actions retain a distinct gap between finger targets. */
   .segmented { gap: 8px; }
