@@ -137,6 +137,36 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
   await configure({band:'bolometric'});assert.equal((await observe()).presetCustomized,true);await configure({band:'visible'});assert.equal((await observe()).presetCustomized,false);
   await configure({scene:'charged',model:'schwarzschild',zoom:3,tilt:-18});await page.screenshot({path:path.join(output,'custom-preset-desktop.png')});obs=await observe();assert.equal(obs.scene,'charged');assert.equal(obs.presetCustomized,true);assert.equal(obs.spin,0);assert.equal(obs.charge,0);
   await page.locator('#restore-preset').click();obs=await observe();assert.equal(obs.scene,'charged');assert.equal(obs.model,'kerr-newman');assert.equal(obs.spin,.55);assert.equal(obs.charge,.6);assert.equal(obs.tilt,18);assert.equal(obs.zoom,1);assert.equal(obs.paused,true);assert.equal(obs.falling,false);assert.equal(obs.presetCustomized,false);
+  // Inspect actual native inputs: range assignment can silently round a value
+  // and a number field can be out of bounds even when shared state is valid.
+  const spinEntry=page.locator('#spin-value');
+  await configure({spin:.5,charge:.5});await spinEntry.fill('.99');await spinEntry.press('Tab');
+  obs=await observe();assert.equal(obs.spin,Math.sqrt(.998**2-.5**2));
+  assert.equal(Number(await spinEntry.inputValue()),obs.spin);
+  // WebKit serializes a native range to 15 significant digits.
+  assert.equal(Number(await page.locator('#spin').inputValue()).toPrecision(15),obs.spin.toPrecision(15));
+  assert.equal(await spinEntry.evaluate(element=>element.validity.valid),true);
+  const clampedSpin=obs.spin;
+  await openGroup('camera-group');
+  const speedEntry=page.locator('#speed-value');
+  await speedEntry.fill('1.24');await speedEntry.press('Enter');
+  assert.equal((await observe()).speed,1.24);assert.equal(Number(await speedEntry.inputValue()),1.24);
+  assert.equal(Number(await page.locator('#speed').inputValue()),1.24);assert.equal(await speedEntry.evaluate(element=>element.validity.valid),true);
+  await configure({speed:1});await speedEntry.press('ArrowUp');await speedEntry.press('Tab');
+  assert.equal((await observe()).speed,1.1,'Exact entry lost the usual playback speed keyboard increment');
+  // A focused readout follows wheel zoom until actual typing starts. A draft
+  // survives another wheel gesture and commits through the normal blur event.
+  const zoomEntry=page.locator('#zoom-value');
+  await zoomEntry.focus();await page.mouse.move(100,180);await page.mouse.wheel(0,-150);
+  await page.waitForFunction(()=>observationTools.get_observation.execute({}).zoom>1.1);
+  const wheelZoom=(await observe()).zoom;
+  assert.equal(Number(await zoomEntry.inputValue()),wheelZoom);
+  await zoomEntry.press('Tab');assert.equal(Number(await zoomEntry.inputValue()),wheelZoom);
+  await zoomEntry.fill('1.75');await page.mouse.wheel(0,-150);
+  await page.waitForFunction(previous=>observationTools.get_observation.execute({}).zoom>previous,wheelZoom);
+  assert.equal(await zoomEntry.inputValue(),'1.75');await zoomEntry.press('Tab');assert.equal((await observe()).zoom,1.75);
+  report.ui.push({name:'exact spin constraint and playback speed; wheel zoom with a focused readout or draft',clampedSpin,wheelZoom});
+  await configure({speed:1});
   await configure({scene:'quasar',display:'intensity',exposure:1});assert.equal((await observe()).tilt,8);
   await openGroup('imaging-group');
   // Wait for the configured frame itself before comparing cache counters; the
@@ -152,6 +182,16 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
   await page.locator('#reset').click();obs=await observe();assert.equal(obs.tilt,8);assert.equal(obs.presetCustomized,false);assert.equal(obs.paused,true);
   await page.locator('.control-toggle').click();await page.screenshot({path:path.join(output,'thermal-default-0.png')});await page.locator('.control-toggle').click();
   report.ui.push({name:'native presets; modify, revert, restore; effective parameters; preserved playback; startup/reset at 8°',computationalRadius:obs.computationalRadius,initialObserverDistance:obs.initialObserverDistance});
+  // A drag on the image keeps the panel open so a setting can be compared from
+  // any angle; a stationary click closes it. Reset then restores only the camera.
+  const stage=await page.locator('#cosmos').boundingBox(),grab={x:stage.x+stage.width*.25,y:stage.y+stage.height*.5};
+  await page.mouse.move(grab.x,grab.y);await page.mouse.down();await page.mouse.move(grab.x+40,grab.y+30,{steps:4});await page.mouse.up();
+  obs=await observe();assert.equal(obs.controlsExpanded,true);assert.notEqual(obs.tilt,8);
+  await page.mouse.down();await page.mouse.move(grab.x+85,grab.y+50,{steps:3});await page.mouse.move(grab.x+40,grab.y+30,{steps:3});await page.mouse.up();
+  assert.equal((await observe()).controlsExpanded,true,'A returning drag was treated as a tap');
+  await page.mouse.click(grab.x,grab.y);assert.equal((await observe()).controlsExpanded,false);
+  await page.locator('.control-toggle').click();await page.locator('#reset').click();obs=await observe();assert.equal(obs.tilt,8);assert.equal(obs.scene,'quasar');
+  report.ui.push({name:'drag keeps panel open, tap closes it, camera-only reset'});
   await page.locator('#scene-choice').focus();await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');
   await page.locator('#scene-choice').selectOption('stellar');await page.waitForTimeout(300);obs=await observe();assert.equal(obs.mass,10);assert.equal(obs.band,'xray');
   await page.keyboard.press('Escape');assert.equal((await observe()).controlsExpanded,false);assert.equal(await page.locator('.control-toggle').evaluate(e=>document.activeElement===e),true);
@@ -162,11 +202,11 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
   await page.waitForFunction(()=>{const r=observationTools.get_observation.execute({}).render;return r.diagnosticCurrent&&!r.diagnosticPending;});obs=await observe();assert.equal(obs.spin,.9375);assert.equal(obs.render.unfinishedRays,0);assert.equal(obs.render.invalidRays,0,JSON.stringify(obs));
   await page.screenshot({path:path.join(output,'m87-polarization.png')});
   await page.locator('.control-toggle').click();assert.equal(await page.locator('#spin').isDisabled(),true);assert.equal(await page.locator('#band option[value="visible"]').isDisabled(),true);
-  // Solver diagnostics belong to the model disclosure rather than consuming
-  // fixed footer space. Open its native disclosure to verify actual visibility.
-  await openGroup('model-group');
+  // Solver diagnostics have their own disclosure, present only for data-driven
+  // scenes. Open it to verify actual visibility.
+  await openGroup('solver-group');
   assert.equal(await page.locator('#solver-readout').isVisible(),true);
-  await page.locator('#model-group > summary').click();
+  await page.locator('#solver-group > summary').click();
   for(const model of ['schwarzschild','reissner','kerr-newman'])assert.equal(await page.locator(`[data-model="${model}"]`).isDisabled(),true);
   assert.match(await page.locator('#physics-help').textContent(),/模拟数据固定为克尔时空，a=0.9375、Q=0/);
   // Include unrelated valid fields in each rejected patch to prove there are
@@ -200,7 +240,7 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
 
   const fallback=await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce'});await fallback.addInitScript(()=>{const original=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(kind,...args){return kind==='webgl2'?null:original.call(this,kind,...args);};});
   await fallback.goto(base+'/dist/');await fallback.waitForTimeout(350);assert.equal(await fallback.locator('#scene-choice').isDisabled(),true);assert.equal(await fallback.locator('#fall').isDisabled(),true);assert.match(await fallback.locator('#render-state').textContent(),/兼容/);
-  await fallback.locator('.control-toggle').click();assert.equal(await fallback.locator('#tilt-value').textContent(),'8°');await fallback.locator('#reset').click();assert.equal(await fallback.locator('#tilt-value').textContent(),'8°');await fallback.keyboard.press('Escape');assert.equal(await fallback.locator('.control-shell').getAttribute('open'),null);
+  await fallback.locator('.control-toggle').click();assert.equal(await fallback.locator('#tilt-value').inputValue(),'8');await fallback.locator('#reset').click();assert.equal(await fallback.locator('#tilt-value').inputValue(),'8');await fallback.keyboard.press('Escape');assert.equal(await fallback.locator('.control-shell').getAttribute('open'),null);
   await fallback.screenshot({path:path.join(output,'canvas-fallback.png')});report.ui.push({name:'forced Canvas fallback, honest limits and reset'});await fallback.close();
   assert.deepEqual(report.errors,[]);report.passed=true;
   console.log('PASS: '+report.gpu.length+' actual GPU cases, float32 coefficient oracles, causal movie changes, exposure invariance, production controls, atomic validation, interior observer, proper-time journey, reduced motion, short desktop layout and Canvas fallback.');

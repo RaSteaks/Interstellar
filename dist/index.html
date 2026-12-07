@@ -9,7 +9,7 @@
     <meta name="description" content="探索黑洞的相对论辐射影像：恒星级热盘、超大质量黑洞热流、喷流、偏振和自由落体观察。" />
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2308090d'/%3E%3Ccircle cx='16' cy='16' r='8' fill='none' stroke='%2398aab8' stroke-width='2'/%3E%3Cellipse cx='16' cy='16' rx='14' ry='4' fill='none' stroke='%2398aab8' stroke-width='2' transform='rotate(-20 16 16)'/%3E%3C/svg%3E" />
     <!-- Content-derived cache tokens refresh the renderer and its display/readout contract together. -->
-    <link rel="stylesheet" href="./styles.css?v=5757b31b072c" />
+    <link rel="stylesheet" href="./styles.css?v=71c582a1d947" />
     <!-- Physical kernels and both render paths use content hashes to keep cached resources consistent. -->
     <script src="./physics.js?v=feeabd95956b" defer></script>
     <script src="./geodesics.js?v=3994483f3e19" defer></script>
@@ -23,12 +23,12 @@
     <!-- Refresh content hashes after shader or sampler edits so deployments load the matching render paths. -->
     <script src="./physical-renderer.js?v=1e6119aa5f00" defer></script>
     <script src="./raytracer.js?v=352d044f1ce2" defer></script>
-    <script src="./app.js?v=cf9f3683f4a1" defer></script>
+    <script src="./app.js?v=2a685e68cc5b" defer></script>
   </head>
   <body>
     <main class="scene" id="scene" aria-label="黑洞观测站">
       <h1 class="sr-only">Interstellar 黑洞观测站</h1>
-      <canvas id="cosmos" tabindex="0" aria-label="黑洞辐射影像，可单指拖动、双指捏合或用滚轮缩放；自由落体模式可跨越外视界，缩小或 Esc 返回；方向键调视角，加减键缩放，空格播放或暂停。"></canvas>
+      <canvas id="cosmos" tabindex="0" aria-label="黑洞辐射影像，可单指拖动、双指捏合或用滚轮缩放；自由落体模式可跨越外视界，缩小或 Esc 返回；方向键调视角，加减键缩放，空格播放或暂停，C 键展开或收起控制，问号键查看全部快捷键。"></canvas>
 
       <p class="flight-status" id="flight-status" role="status" aria-live="polite" hidden></p>
 
@@ -41,89 +41,107 @@
         </summary>
 
         <aside class="controls" id="controls" aria-labelledby="controls-title">
-          <!-- Grid rows keep the brand/preset header and action footer fixed while only this region scrolls. -->
+          <!-- Grid rows keep the title/preset header and action footer fixed while only this region scrolls. -->
           <header class="panel-top" id="control-header">
-            <div class="panel-brand"><span class="eyebrow">INTERSTELLAR</span><span class="panel-code">OBS / 01</span></div>
-            <div class="panel-title"><h2 id="controls-title">观测控制</h2><span class="panel-subtitle">相对论辐射成像</span></div>
+            <div class="panel-title"><span class="eyebrow">INTERSTELLAR</span><h2 id="controls-title">观测控制</h2></div>
             <!-- The preset remains in the fixed header so the current model is always one step away. -->
             <div class="choice preset-choice">
-              <div class="preset-heading"><label for="scene-choice">场景预设</label><span id="preset-customized" class="preset-customized" hidden>已自定义</span></div>
-              <select id="scene-choice" aria-describedby="preset-help preset-customized-help">
-                <option value="quasar">类星体 · 光学热盘</option>
-                <option value="plunge">史瓦西 · 绕行坠落</option>
-                <option value="grmhd3d">全局三维 GRMHD · 史瓦西</option>
-                <option value="stellar">恒星级 · X 射线热盘</option>
-                <option value="m87">M87* · 射电热流与喷流</option>
-                <option value="sgrA">银河系中心 · 射电热流</option>
-                <option value="jet">喷流基部 · 侧面观察</option>
-                <option value="retrograde">逆行盘 · 反向自旋</option>
-                <option value="extreme">近极端克尔 · 内缘与细环</option>
-                <option value="isolated">孤立黑洞 · 星空透镜</option>
-                <option value="charged">带电黑洞 · 理论对照</option>
-                <option value="hotspot">轨道热点 · 光路时延示例</option>
+              <div class="preset-heading"><label for="scene-choice">场景预设</label></div>
+              <!-- Native option groups keep the operating-system picker while sorting presets by model family. -->
+              <select id="scene-choice" aria-describedby="preset-help">
+                <optgroup label="吸积盘">
+                  <option value="quasar">类星体 · 光学热盘</option>
+                  <option value="stellar">恒星级 · X 射线热盘</option>
+                  <option value="retrograde">逆行盘 · 反向自旋</option>
+                  <option value="extreme">近极端克尔 · 内缘与细环</option>
+                  <option value="hotspot">轨道热点 · 光路时延示例</option>
+                </optgroup>
+                <optgroup label="GRMHD 模拟数据">
+                  <option value="m87">M87* · 射电热流与喷流</option>
+                  <option value="sgrA">银河系中心 · 射电热流</option>
+                  <option value="jet">喷流基部 · 侧面观察</option>
+                  <option value="grmhd3d">全局三维 GRMHD · 史瓦西</option>
+                </optgroup>
+                <optgroup label="轨道旅程">
+                  <option value="plunge">史瓦西 · 绕行坠落</option>
+                </optgroup>
+                <optgroup label="真空与理论对照">
+                  <option value="isolated">孤立黑洞 · 星空透镜</option>
+                  <option value="charged">带电黑洞 · 理论对照</option>
+                </optgroup>
               </select>
+              <!-- Deviation feedback and its restore action share one compact row, shown only when needed. -->
+              <div class="preset-status" id="preset-status" hidden><span id="preset-customized" class="preset-customized" hidden>已自定义</span><button id="restore-preset" class="restore-preset" type="button" hidden>恢复预设</button></div>
               <p id="preset-help" class="control-help">载入一组物理参数、波段与初始视角。</p>
-              <p id="preset-customized-help" class="control-help" hidden>预设名称表示起始配置；当前生效的物理参数或波段已偏离它。</p>
-              <button id="restore-preset" class="restore-preset" type="button" hidden>恢复预设</button>
             </div>
           </header>
 
           <div class="control-scroll" aria-label="观测参数分组">
-            <!-- Physics is the only expanded group at startup; native details keeps its state during this page session. -->
+            <!-- Physics is the only expanded group at startup. Group summaries carry live values, and phones keep one group open at a time. -->
             <details class="control-group" id="physics-group" open>
-              <summary><span>物理参数</span><span class="group-meta">模型与轨道</span></summary>
+              <summary><span>物理参数</span><span class="group-meta" id="physics-meta">克尔 · a 0.650</span></summary>
               <div class="group-body">
-                <p id="physics-help" class="control-help">调整当前场景预设的物理参数。</p>
+                <!-- Shown only when the scene's data fixes the metric; it then replaces the locked spacetime controls. -->
+                <p id="physics-help" class="control-help lock-note" hidden>调整当前场景预设的物理参数。</p>
                 <fieldset class="physical-parameters">
                   <legend class="sr-only">物理参数</legend>
+                  <div class="model-control" id="model-control"><span class="field-label">黑洞时空</span><div class="segmented" role="group" aria-label="黑洞时空"><button type="button" data-model="schwarzschild" aria-pressed="false">史瓦西</button><button type="button" data-model="kerr" aria-pressed="true">克尔</button><button type="button" data-model="reissner" aria-pressed="false">带电静止</button><button type="button" data-model="kerr-newman" aria-pressed="false">带电旋转</button></div></div>
+                  <div class="parameter" id="spin-row"><div class="parameter-head"><label id="spin-label" for="spin" title="双击恢复预设值">自旋 · 负值为逆行</label></div><div class="parameter-input"><input id="spin" type="range" min="-0.998" max="0.998" value="0.65" step="0.001" /><span class="value-field"><input id="spin-value" type="number" inputmode="decimal" min="-0.998" max="0.998" step="0.001" value="0.650" aria-labelledby="spin-label" /></span></div></div>
+                  <div class="parameter" id="charge-row" hidden><div class="parameter-head"><label id="charge-label" for="charge" title="双击恢复预设值">电荷 · 理论参数</label></div><div class="parameter-input"><input id="charge" type="range" min="0" max="0.95" value="0" step="0.01" /><span class="value-field"><input id="charge-value" type="number" inputmode="decimal" min="0" max="0.95" step="0.01" value="0.00" aria-labelledby="charge-label" /></span></div></div>
                   <div class="readouts" aria-label="只读物理读数">
                     <div class="model-readout"><span>模型质量</span><output id="mass-value">500,000,000 M☉</output></div>
                     <div class="model-readout"><span>爱丁顿吸积率比</span><output id="accretion-value">1.5e-2</output></div>
+                    <div class="model-readout"><span>内侧稳定轨道</span><output id="isco-value">3.62 r_g</output></div>
                   </div>
-                  <div class="model-control"><span class="field-label">黑洞时空</span><div class="segmented" role="group" aria-label="黑洞时空"><button type="button" data-model="schwarzschild" aria-pressed="false">史瓦西</button><button type="button" data-model="kerr" aria-pressed="true">克尔</button><button type="button" data-model="reissner" aria-pressed="false">带电静止</button><button type="button" data-model="kerr-newman" aria-pressed="false">带电旋转</button></div></div>
-                  <div class="parameter"><div><label for="spin">自旋 · 负值为逆行</label><output id="spin-value" for="spin">0.650</output></div><input id="spin" type="range" min="-0.998" max="0.998" value="0.65" step="0.001" /></div>
-                  <div class="parameter"><div><label for="charge">电荷 · 理论参数</label><output id="charge-value" for="charge">0.00</output></div><input id="charge" type="range" min="0" max="0.95" value="0" step="0.01" /></div>
-                  <div class="model-readout"><span>内侧稳定轨道</span><output id="isco-value">3.62 r_g</output></div>
                 </fieldset>
               </div>
             </details>
 
             <details class="control-group" id="imaging-group">
-              <summary><span>成像设置</span><span class="group-meta">波段与采样</span></summary>
+              <summary><span>成像设置</span><span class="group-meta" id="imaging-meta">可见光 · 强度 · 1.00×</span></summary>
               <div class="group-body">
                 <div class="choice"><label for="band">观测波段</label><select id="band"><option value="visible">可见光</option><option value="xray">X 射线 · 强度显色</option><option value="radio">230 GHz · 强度显色</option><option value="bolometric">总辐射 · 强度显色</option></select><p id="band-help" class="control-help">380–780 nm · 光谱积分</p></div>
                 <div class="choice"><label for="display">成像内容</label><select id="display" aria-describedby="display-help"><option value="intensity">辐射强度</option><option value="linear">强度与线偏振方向</option><option value="circular">圆偏振 · 正负显色</option><option value="accuracy">积分精度 · 诊断显色</option></select><p id="display-help" class="control-help">颜色由波段与辐射强度决定。</p></div>
-                <div class="parameter"><div><label for="exposure">曝光</label><output id="exposure-value" for="exposure">1.00 ×</output></div><input id="exposure" type="range" min="0.05" max="5" value="1" step="0.05" /></div>
-                <div class="parameter"><div><label for="density">光线采样预算</label><output id="density-value" for="density">128,000</output></div><input id="density" type="range" min="16000" max="384000" value="128000" step="16000" /></div>
+                <div class="parameter"><div class="parameter-head"><label id="exposure-label" for="exposure" title="双击恢复预设值">曝光</label></div><div class="parameter-input"><input id="exposure" type="range" min="0.05" max="5" value="1" step="0.05" /><span class="value-field"><input id="exposure-value" type="number" inputmode="decimal" min="0.05" max="5" step="0.05" value="1.00" aria-labelledby="exposure-label" /><span class="unit" aria-hidden="true">×</span></span></div></div>
+                <div class="parameter"><div class="parameter-head"><label id="density-label" for="density" title="双击恢复预设值">光线采样预算</label><output id="density-value" for="density">均衡 · 128,000</output></div><input id="density" type="range" min="16000" max="384000" value="128000" step="16000" aria-describedby="density-help" /><p id="density-help" class="control-help">档位越高画面越细，也越耗 GPU；只改变采样，不改变气体。</p></div>
               </div>
             </details>
 
             <details class="control-group" id="camera-group">
-              <summary><span>镜头与播放</span><span class="group-meta">观察与旅程</span></summary>
+              <summary><span>镜头与播放</span><span class="group-meta" id="camera-meta">自由落体 · 8° · 1.0×</span></summary>
               <div class="group-body">
                 <div class="choice"><label for="observer">观察者</label><select id="observer" aria-describedby="observer-help"><option value="infall" selected>自由落体轨迹</option><option value="static">视界外静止观察</option></select><p id="observer-help" class="control-help">按固有时间沿自由落体轨迹移动，计算运动像差与频移。</p></div>
                 <div id="look-control" class="choice" hidden><label for="look">取景方向</label><select id="look" aria-describedby="look-help"><option value="flight">沿轨迹前方</option><option value="center">朝向黑洞</option><option value="outward">回望外界</option></select><p id="look-help" class="control-help">切换取景保留当前轨迹和速度；进入视界后可回望外界。</p></div>
                 <div class="segmented presets" role="group" aria-label="视角预设"><button type="button" data-preset="cinema" aria-pressed="false">电影视角</button><button type="button" data-preset="top" aria-pressed="false">俯瞰视角</button></div>
-                <div class="parameter"><div><label for="tilt">盘面仰角</label><output id="tilt-value" for="tilt">8°</output></div><input id="tilt" type="range" min="-89" max="89" value="8" step="0.5" /></div>
-                <div class="parameter"><div><label for="zoom">缩放倍率</label><output id="zoom-value" for="zoom">1.0 ×</output></div><input id="zoom" type="range" min="0.65" max="12" value="1" step="0.05" /></div>
-                <div class="parameter"><div><label for="speed">模拟播放速率</label><output id="speed-value" for="speed">1.0 ×</output></div><input id="speed" type="range" min="0.1" max="3" value="1" step="0.1" /></div>
-                <button id="fall" class="journey-button" type="button" aria-pressed="false">开始自由落体旅程</button>
-                <p class="interaction-help">单指拖动 · 双指捏合或滚轮缩放<br />自由落体模式下放大跨越外视界<br />方向键调视角 · 空格暂停 · Esc 收起或返回</p>
+                <div class="parameter"><div class="parameter-head"><label id="tilt-label" for="tilt" title="双击恢复预设值">盘面仰角</label></div><div class="parameter-input"><input id="tilt" type="range" min="-89" max="89" value="8" step="0.5" /><span class="value-field"><input id="tilt-value" type="number" inputmode="decimal" min="-89" max="89" step="0.5" value="8" aria-labelledby="tilt-label" /><span class="unit" aria-hidden="true">°</span></span></div></div>
+                <!-- The zoom slider runs on a logarithmic scale, matching wheel and pinch zoom; the number field stays in real magnification. -->
+                <div class="parameter"><div class="parameter-head"><label id="zoom-label" for="zoom" title="双击恢复预设值">缩放倍率</label></div><div class="parameter-input"><input id="zoom" type="range" min="0" max="1" value="0.148" step="0.005" /><span class="value-field"><input id="zoom-value" type="number" inputmode="decimal" min="0.65" max="12" step="0.05" value="1.00" aria-labelledby="zoom-label" /><span class="unit" aria-hidden="true">×</span></span></div></div>
+                <div class="parameter"><div class="parameter-head"><label id="speed-label" for="speed" title="双击恢复预设值">模拟播放速率</label></div><div class="parameter-input"><input id="speed" type="range" min="0.1" max="3" value="1" step="0.1" /><span class="value-field"><input id="speed-value" type="number" inputmode="decimal" min="0.1" max="3" step="0.1" value="1.0" aria-labelledby="speed-label" /><span class="unit" aria-hidden="true">×</span></span></div></div>
+                <button id="shortcuts-open" class="wide-button" type="button" aria-haspopup="dialog">快捷键与手势</button>
               </div>
             </details>
 
-            <!-- Explanatory copy is kept in one collapsed group so it never competes with live readings. -->
-            <details class="control-group model-notes" id="model-group">
-              <summary><span>模型与参考</span><span class="group-meta">范围与计时</span></summary>
+            <!-- Live solver readings have their own disclosure, present only for data-driven scenes. -->
+            <details class="control-group" id="solver-group" hidden>
+              <summary><span>求解诊断</span><span class="group-meta" id="solver-meta">准备中</span></summary>
               <div class="group-body">
-                <!-- Detailed solver readings live with model diagnostics so the
-                     fixed action row stays usable on short phone viewports. -->
                 <div class="solver-readout" id="solver-readout" hidden aria-live="polite"><span id="solver-status">求解数据准备中</span><span id="solver-grid">网格与历史待校验</span><span><output id="solver-latest">等待计算数据</output> · <output id="solver-observation">观测时刻待选定</output> · <output id="solver-rate">准备中</output></span><span id="solver-history">历史待校验</span><span id="solver-diagnostics">守恒与约束诊断等待中</span></div>
-                <p>长度单位 r_g=GM/c²，时间单位 GM/c³。自适应光线积分在外部回溯时使用外向 Kerr–Schild 坐标，进入视界时使用入向坐标。有限盘厚与光路时延参与全部影像；纯强度热盘使用标量传输，偏振和热流使用四分量传输。更高阶穿盘持续积分，直到逃逸、捕获、光学厚度饱和或数值预算耗尽。</p>
-                <p>热盘采用有限内缘应力、气体／辐射混合压力与灰大气近似；散射只在局部有效消光中近似处理，不求解多次散射及非局部光场。可见光按黑体光谱和 CIE 色匹配函数积分。X 射线、射电、总辐射及圆偏振使用标明含义的显色。曝光用于显示，不代表光度标定。</p>
-                <p>热流与喷流使用本地生成的 64×64 轴对称 GRMHD 历史，固定 a=0.9375、Q=0；t=800 另有完整双精度检查点，播放接近历史边界时由单 Worker 分批进行守恒标量有限体积延拓并以最新完整状态成像。该延拓仍不宣称完整重新运行 iharm2d_v3，也不是持续演化的三维 GRMHD 或对 M87*、银河系中心的观测拟合。热点为规定的测试热源。带电模型用于理论对照。</p>
-                <p>“全局三维 GRMHD”读取独立 Athena++ 求解器生成的密度、内能、四速度与磁场；按真实方位角和延迟发光时刻采样，不使用发光纹理扰动。当前只计算 230 GHz 热同步辐射，颜色为强度显色。网格、计算时长和原生约束见读数与数据来源；历史有限，不循环或外推。到达末时刻可重置三维场景，或继续独立求解器后更新数据。粗网格、极区裁切、有限历史和未计算辐射反馈均限制其适用范围，不宣称湍流统计已收敛。</p>
-                <p>通常自由落体采用 E=1、L=0；“史瓦西 · 绕行坠落”采用 E=1、L=3.995，从 80 r_g 出发，沿倾斜轨道绕行后跨越视界。该场景规定发光盘外缘为 25 r_g，局部发光结构随流体角速度转动，为保持环平均辐射通量的参数化扰动，未求解三维湍流。默认总辐射使用暖色强度显色，可切换可见光查看光谱颜色；不代表银河系中心的实测吸积流。相机轨迹和弯曲光路均在浏览器中计算，未使用预录视频。旅程按缩放的固有时间推进，并计算运动像差与频移。视界内仍追踪可抵达的外界光，不额外渐黑。兼容画面只提供粒子投影。</p>
+              </div>
+            </details>
+
+            <!-- Explanatory copy stays collapsed. Each data-note paragraph is shown only for the scenes it describes; "all" notes always show. -->
+            <details class="control-group model-notes" id="model-group">
+              <summary><span>模型与参考</span><span class="group-meta" id="model-meta">当前场景说明</span></summary>
+              <div class="group-body">
+                <p data-note="all">长度单位 r_g=GM/c²，时间单位 GM/c³。自适应光线积分在外部回溯时使用外向 Kerr–Schild 坐标，进入视界时使用入向坐标。有限盘厚与光路时延参与全部影像；纯强度热盘使用标量传输，偏振和热流使用四分量传输。更高阶穿盘持续积分，直到逃逸、捕获、光学厚度饱和或数值预算耗尽。</p>
+                <p data-note="thermal">热盘采用有限内缘应力、气体／辐射混合压力与灰大气近似；散射只在局部有效消光中近似处理，不求解多次散射及非局部光场。</p>
+                <p data-note="hotspot">热点为规定的测试热源。</p>
+                <p data-note="charged">带电模型用于理论对照。</p>
+                <p data-note="grmhd">热流与喷流使用本地生成的 64×64 轴对称 GRMHD 历史，固定 a=0.9375、Q=0；t=800 另有完整双精度检查点，播放接近历史边界时由单 Worker 分批进行守恒标量有限体积延拓并以最新完整状态成像。该延拓仍不宣称完整重新运行 iharm2d_v3，也不是持续演化的三维 GRMHD 或对 M87*、银河系中心的观测拟合。</p>
+                <p data-note="grmhd3d">“全局三维 GRMHD”读取独立 Athena++ 求解器生成的密度、内能、四速度与磁场；按真实方位角和延迟发光时刻采样，不使用发光纹理扰动。当前只计算 230 GHz 热同步辐射，颜色为强度显色。网格、计算时长和原生约束见读数与数据来源；历史有限，不循环或外推。到达末时刻可重置三维场景，或继续独立求解器后更新数据。粗网格、极区裁切、有限历史和未计算辐射反馈均限制其适用范围，不宣称湍流统计已收敛。</p>
+                <p data-note="plunge">“史瓦西 · 绕行坠落”采用 E=1、L=3.995，从 80 r_g 出发，沿倾斜轨道绕行后跨越视界。该场景规定发光盘外缘为 25 r_g，局部发光结构随流体角速度转动，为保持环平均辐射通量的参数化扰动，未求解三维湍流。默认总辐射使用暖色强度显色，可切换可见光查看光谱颜色；不代表银河系中心的实测吸积流。</p>
+                <p data-note="all">可见光按黑体光谱和 CIE 色匹配函数积分。X 射线、射电、总辐射及圆偏振使用标明含义的显色。曝光用于显示，不代表光度标定。</p>
+                <p data-note="all">通常自由落体采用 E=1、L=0。相机轨迹和弯曲光路均在浏览器中计算，未使用预录视频。旅程按缩放的固有时间推进，并计算运动像差与频移。视界内仍追踪可抵达的外界光，不额外渐黑。兼容画面只提供粒子投影。</p>
                 <div class="readouts model-readouts"><div class="model-readout"><span>计算半径</span><output id="computational-radius-value">准备中</output></div><div class="model-readout"><span>初始观察距离</span><output id="observer-distance-value">准备中</output></div></div>
                 <p id="timing-source" class="control-help">计时来源：准备中</p>
                 <nav class="reference-list" aria-label="参考链接">
@@ -138,14 +156,33 @@
             </details>
           </div>
 
-          <!-- Actions and live feedback stay visible while the grouped controls scroll. -->
+          <!-- Actions and live feedback stay visible while the grouped controls scroll. Short visible labels sit inside fuller accessible names. -->
           <footer class="panel-actions">
-            <div class="scene-tools" role="group" aria-label="画面操作"><button id="pause" type="button" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path id="pause-icon" d="M7 4v12M13 4v12" /></svg><span id="pause-label">暂停</span></button><button id="reset" type="button">重置</button><button id="fullscreen" type="button"><span id="fullscreen-label">全屏</span></button></div>
+            <div class="scene-tools" role="group" aria-label="画面操作"><button id="pause" type="button" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path id="pause-icon" d="M7 4v12M13 4v12" /></svg><span id="pause-label">暂停</span></button><button id="fall" type="button" aria-pressed="false" aria-label="开始自由落体旅程" title="开始自由落体旅程"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10M6 9.5l4 4 4-4M5 17h10" /></svg><span id="fall-label">旅程</span></button><button id="reset" type="button" aria-label="复位视角" title="复位视角：恢复当前场景的初始镜头，不改变物理参数">复位</button><button id="fullscreen" type="button" aria-label="进入全屏"><span id="fullscreen-label">全屏</span></button></div>
             <div class="panel-footer"><span id="render-state">相对论辐射成像</span><span id="particle-count">光线准备中</span></div>
             <p class="status" id="status" role="status" aria-live="polite"></p>
           </footer>
         </aside>
       </details>
+
+      <!-- Native modal dialog: Esc and the close button return focus to the element that opened it. -->
+      <dialog class="shortcuts" id="shortcuts" aria-labelledby="shortcuts-title">
+        <form method="dialog">
+          <h2 id="shortcuts-title">快捷键与手势</h2>
+          <dl class="shortcut-list">
+            <div><dt>拖动画面</dt><dd>旋转视角，上下拖动改变仰角</dd></div>
+            <div><dt>滚轮 · 双指捏合</dt><dd>缩放；自由落体时放大可跨越外视界</dd></div>
+            <div><dt><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>先点选画面，再调整视角</dd></div>
+            <div><dt><kbd>+</kbd> <kbd>-</kbd></dt><dd>缩放</dd></div>
+            <div><dt><kbd>空格</kbd></dt><dd>播放或暂停</dd></div>
+            <div><dt><kbd>C</kbd></dt><dd>展开或收起观测控制</dd></div>
+            <div><dt><kbd>Esc</kbd></dt><dd>收起控制；近距离时返回远观</dd></div>
+            <div><dt><kbd>?</kbd></dt><dd>打开本说明</dd></div>
+            <div><dt>双击参数名</dt><dd>恢复该参数的预设值</dd></div>
+          </dl>
+          <button class="wide-button" value="close">关闭</button>
+        </form>
+      </dialog>
       <noscript><p class="noscript">启用 JavaScript 后即可观测粒子黑洞。</p></noscript>
     </main>
   </body>

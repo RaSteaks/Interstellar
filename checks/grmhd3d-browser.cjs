@@ -97,7 +97,7 @@ const output=path.join(__dirname,'../verification/grmhd3d/browser',engine);fs.mk
   await page.waitForFunction(()=>observationTools.get_observation.execute({}).render.dataStatus==='ready',null,{timeout:90000});
   let state=await observe();assert.equal(state.model,'schwarzschild');assert.equal(state.band,'radio');assert.equal(state.render.continuationStatus,'finite-3d');assert.equal(state.render.cacheSlots,0);
   assert.equal(await page.locator('#restore-preset').textContent(),'重置三维场景');assert.equal(await page.locator('[data-model="kerr"]').isEnabled(),false);
-  await page.locator('#model-group > summary').click();assert.match(await page.locator('#solver-grid').textContent(),/96 × 64 × 32/);assert.match(await page.locator('#solver-rate').textContent(),/独立原生求解器/);
+  await page.locator('#solver-group > summary').click();assert.match(await page.locator('#solver-grid').textContent(),/96 × 64 × 32/);assert.match(await page.locator('#solver-rate').textContent(),/独立原生求解器/);
   await page.screenshot({path:path.join(output,'native-data-controls.png')});report.ui.push({case:'actual grid, finite source, metric and band locks',passed:true});
   const rejected=await page.evaluate(()=>{const before=observationTools.get_observation.execute({});try{observationTools.configure_observation.execute({model:'kerr',spin:.5});return {accepted:true};}catch(error){return {message:error.message,before,after:observationTools.get_observation.execute({})};}});
   assert.ok(rejected.message);assert.equal(rejected.before.model,rejected.after.model);assert.equal(rejected.before.spin,rejected.after.spin);

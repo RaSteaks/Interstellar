@@ -119,7 +119,12 @@ fs.mkdirSync(output,{recursive:true});
   await page.locator('#fall').click();
   await page.waitForFunction(()=>observationTools.get_observation.execute({}).flight.r<79.95);
   observation=await observe();assert.equal(observation.falling,true);assert.ok(observation.flight.orbit>0);
-  report.ui.push({case:'live journey',radius:observation.flight.r,phase:observation.flight.orbit,render:observation.render});
+  // Sample all three in one browser task so the journey cannot advance
+  // between reading its physical zoom and the controls that describe it.
+  const liveZoom=await page.evaluate(()=>({zoom:observationTools.get_observation.execute({}).zoom,
+    entry:document.getElementById('zoom-value').value,summary:document.getElementById('camera-meta').textContent}));
+  assert.equal(liveZoom.entry,liveZoom.zoom.toFixed(2));assert.ok(liveZoom.summary.endsWith(liveZoom.zoom.toFixed(1)+'×'));
+  report.ui.push({case:'live journey',radius:observation.flight.r,phase:observation.flight.orbit,liveZoom,render:observation.render});
   await page.locator('#fall').click();const stopped=await observe();
   await page.waitForTimeout(300);assert.deepEqual((await observe()).flight,stopped.flight);
   await page.locator('#look').selectOption('outward');
@@ -133,7 +138,7 @@ fs.mkdirSync(output,{recursive:true});
   // real journey action. Node checks cover uninterrupted full-route playback.
   await configure({falling:false,paused:true,zoom:12});
   await page.waitForFunction(()=>observationTools.get_observation.execute({}).flight.stage==='inside');
-  await page.locator('#fall').click();await page.waitForFunction(()=>document.getElementById('fall').textContent==='重播绕行坠落旅程');
+  await page.locator('#fall').click();await page.waitForFunction(()=>document.getElementById('fall').getAttribute('aria-label')==='重播绕行坠落旅程');
   await page.locator('#fall').click();await configure({paused:true});
   observation=await observe();assert.ok(observation.flight.r>79);assert.equal(observation.falling,true);
   assert.equal(observation.look,'outward');

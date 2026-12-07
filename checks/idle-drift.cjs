@@ -15,7 +15,7 @@ function fixture(reduced=false){
   constructor(){
    this.listeners=new Map();this.classes=new Set();this.capture=new Set();
    this.classList={toggle:(name,on)=>on?this.classes.add(name):this.classes.delete(name),contains:name=>this.classes.has(name)};
-   this.style={setProperty(){}};this.dataset={};this.open=false;this.clientHeight=900;this.attributes=new Map();
+   this.style={setProperty(){}};this.dataset={};this.open=false;this.clientHeight=900;this.attributes=new Map();this.validity={stepMismatch:false};
   }
   addEventListener(type,handler,options={}){
    const list=this.listeners.get(type)||[];list.push({handler,options});this.listeners.set(type,list);
@@ -25,7 +25,7 @@ function fixture(reduced=false){
    for(const {handler,options} of this.listeners.get(type)||[])if(!options.signal?.aborted)handler(event);
   }
   querySelector(selector){assert.equal(selector,'summary');return node('summary');}
-  setAttribute(name,value){this.attributes.set(name,value);}focus(){}contains(){return false;}
+  setAttribute(name,value){this.attributes.set(name,value);}getAttribute(name){return this.attributes.get(name)??null;}focus(){}contains(){return false;}
   setPointerCapture(id){this.capture.add(id);}
   hasPointerCapture(id){return this.capture.has(id);}
   releasePointerCapture(id){this.capture.delete(id);}
@@ -64,7 +64,12 @@ function fixture(reduced=false){
  return {advance,preference,state:()=>state,metrics:rendererMetrics,surface:node('cosmos'),shell:node('control-shell'),document,window,node,models,refinements:()=>refinements,configure:settings=>registry.get('configure_observation').execute(settings),observe:()=>registry.get('get_observation').execute({})};
 }
 
-const baseline=fixture();baseline.advance(30);near(baseline.state().drift,30*speed);
+const baseline=fixture(),initialView=baseline.observe().flight;
+baseline.advance(30);near(baseline.state().drift,30*speed);
+baseline.configure({yaw:.4,tilt:36,zoom:2});baseline.advance(.2);baseline.configure({paused:true});
+const elapsedBeforeReset=baseline.state().time;
+baseline.node('reset').fire('click');
+assert.deepEqual(baseline.observe().flight,initialView);assert.equal(baseline.state().time,elapsedBeforeReset);
 
 // Ignored mouse buttons must never create a hold that their release cannot clear.
 for(const button of [1,2]){
@@ -130,9 +135,13 @@ assert.equal(presets.observe().tilt,8);assert.equal(presets.observe().presetCust
 presets.configure({scene:'isolated',spin:.8,charge:.4});assert.equal(presets.observe().presetCustomized,false); // the metric suppresses both dormant values
 presets.configure({scene:'charged'});assert.equal(presets.observe().presetCustomized,false);
 presets.configure({model:'schwarzschild'});assert.equal(presets.observe().scene,'charged');assert.equal(presets.observe().spin,0);assert.equal(presets.observe().charge,0);assert.equal(presets.observe().presetCustomized,true);
-assert.equal(presets.node('preset-customized').hidden,false);assert.equal(presets.node('restore-preset').hidden,false);
+assert.equal(presets.node('preset-customized').hidden,false);assert.equal(presets.node('restore-preset').hidden,false);assert.equal(presets.node('preset-status').hidden,false);
+// The header names each effective deviation instead of a generic paragraph.
+assert.equal(presets.node('preset-customized').textContent,'已自定义：时空、自旋、电荷');
+assert.equal(presets.node('spin-row').hidden,true);assert.equal(presets.node('charge-row').hidden,true);assert.equal(presets.node('physics-meta').textContent,'史瓦西');
 presets.configure({model:'kerr-newman'});assert.equal(presets.observe().presetCustomized,false);
-assert.equal(presets.node('restore-preset').hidden,true);
+assert.equal(presets.node('restore-preset').hidden,true);assert.equal(presets.node('preset-status').hidden,true);
+assert.equal(presets.node('spin-row').hidden,false);assert.equal(presets.node('charge-row').hidden,false);assert.equal(presets.node('physics-meta').textContent,'带电旋转 · a 0.55 · Q 0.6');
 presets.configure({scene:'quasar',paused:true,exposure:1.8,density:64000,tilt:78,display:'linear',zoom:1.4});
 assert.equal(presets.observe().presetCustomized,false);
 presets.configure({band:'xray'});assert.equal(presets.observe().presetCustomized,true);
@@ -146,7 +155,37 @@ assert.equal(presets.state().time,0);assert.equal(presets.state().flightRadius,n
 assert.equal(presets.observe().paused,beforeRestore.paused);assert.equal(presets.observe().exposure,beforeRestore.exposure);
 assert.equal(presets.state().observer,'infall');assert.equal(presets.state().drift,0);
 presets.configure({spin:.8,tilt:18});presets.configure({scene:'quasar'});assert.equal(presets.observe().presetCustomized,false);assert.equal(presets.observe().tilt,8);
-presets.configure({scene:'stellar'});presets.node('reset').fire('click');assert.equal(presets.observe().scene,'quasar');assert.equal(presets.observe().tilt,8);assert.equal(presets.observe().paused,true);
+// Reset returns only the current scene's initial camera; physics, display and playback intent stay.
+presets.configure({scene:'stellar'});presets.configure({spin:.5,tilt:40,zoom:3,exposure:2,observer:'static'});presets.node('reset').fire('click');
+assert.equal(presets.observe().scene,'stellar');assert.equal(presets.observe().tilt,18);assert.equal(presets.observe().zoom,1);assert.equal(presets.observe().observer,'infall');
+assert.equal(presets.observe().spin,.5);assert.equal(presets.observe().exposure,2);assert.equal(presets.observe().paused,true);assert.equal(presets.observe().presetCustomized,true);
+
+// Exact entry, logarithmic zoom and per-parameter restore share the same atomic state owner.
+const entry=fixture();entry.configure({paused:true});
+entry.node('tilt-value').value='30.5';entry.node('tilt-value').fire('change');assert.equal(entry.observe().tilt,30.5);assert.equal(entry.node('tilt-value').value,'30.5');
+entry.node('zoom-value').value='40';entry.node('zoom-value').fire('change');assert.equal(entry.observe().zoom,12);assert.equal(entry.node('zoom-value').value,'12.00');
+entry.node('zoom-value').value='';entry.node('zoom-value').fire('change');assert.equal(entry.observe().zoom,12);assert.equal(entry.node('zoom-value').value,'12.00');
+entry.node('zoom').value='0';entry.node('zoom').fire('input');assert.equal(entry.observe().zoom,.65);
+entry.node('zoom').value='1';entry.node('zoom').fire('input');assert.equal(entry.observe().zoom,12);
+entry.configure({zoom:1});near(Number(entry.node('zoom').value),Math.log(1/.65)/Math.log(12/.65));
+entry.node('spin-value').value='0.99';entry.node('spin-value').fire('change');assert.equal(entry.observe().spin,.99);
+entry.configure({model:'kerr-newman',spin:.5,charge:.5});entry.node('spin-value').value='0.99';entry.node('spin-value').fire('change');
+near(entry.observe().spin,Math.sqrt(.998**2-.25));assert.ok(entry.observe().spin**2+entry.observe().charge**2<=.998**2+1e-12);
+entry.configure({exposure:3.2,density:320000});assert.equal(entry.node('density-value').textContent,'极致 · 320,000');
+entry.node('exposure-label').fire('dblclick');assert.equal(entry.observe().exposure,1);
+entry.node('density-label').fire('dblclick');assert.equal(entry.observe().density,128000);assert.equal(entry.node('density-value').textContent,'均衡 · 128,000');
+assert.equal(entry.node('imaging-meta').textContent,'可见光 · 强度 · 1.00×');assert.equal(entry.node('camera-meta').textContent,'自由落体 · 30.5° · 1.0×');
+
+// Only a stationary tap outside closes the panel; a drag on the image keeps it open. C toggles it.
+const tap=fixture();tap.shell.open=true;
+tap.document.fire('pointerdown',{pointerId:3,clientX:100,clientY:100});tap.document.fire('pointerup',{pointerId:3,clientX:160,clientY:130});assert.equal(tap.shell.open,true);
+tap.document.fire('pointerdown');tap.document.fire('pointermove',{clientX:150});tap.document.fire('pointermove');tap.document.fire('pointerup');assert.equal(tap.shell.open,true);
+tap.document.fire('pointerdown',{button:2});tap.document.fire('pointerup',{button:2});assert.equal(tap.shell.open,true);
+tap.document.fire('pointerdown',{pointerId:4,clientX:100,clientY:100});tap.document.fire('pointerdown',{pointerId:5,isPrimary:false,clientX:200,clientY:100});tap.document.fire('pointerup',{pointerId:4,clientX:100,clientY:100});assert.equal(tap.shell.open,true);
+tap.document.fire('pointerdown',{pointerId:6,clientX:100,clientY:100});tap.document.fire('pointerup',{pointerId:6,clientX:102,clientY:101});assert.equal(tap.shell.open,false);
+tap.document.fire('keydown',{key:'c'});assert.equal(tap.shell.open,true);
+tap.document.fire('keydown',{key:'c',target:{matches:()=>true}});assert.equal(tap.shell.open,true);
+tap.document.fire('keydown',{key:'C'});assert.equal(tap.shell.open,false);
 
 // GRMHD locks the recorded metric at the interface boundary, including dormant
 // charge values, and rejection leaves every state field intact.
@@ -156,6 +195,9 @@ for(const scene of ['m87','sgrA','jet']){
  assert.equal(app.node('spin').disabled,true);assert.equal(app.node('charge').disabled,true);
  for(const option of app.node('band').options)assert.equal(option.disabled,option.value!=='radio');
  assert.match(app.node('physics-help').textContent,/模拟数据固定为克尔时空，a=0\.9375、Q=0/);
+ // One lock notice replaces the disabled spacetime controls; the summary says why.
+ assert.equal(app.node('physics-help').hidden,false);assert.equal(app.node('model-control').hidden,true);assert.equal(app.node('spin-row').hidden,true);
+ assert.equal(app.node('physics-meta').textContent,'克尔 · a 0.9375 · 已锁定');assert.equal(app.node('solver-group').hidden,false);
  for(const patch of [{model:'schwarzschild',exposure:2},{model:'kerr-newman',zoom:2},{spin:.65,paused:true},{charge:.4},{band:'visible',tilt:0}]){
   const before=JSON.stringify(app.state());assert.throws(()=>app.configure(patch));assert.equal(JSON.stringify(app.state()),before);
  }
@@ -213,7 +255,7 @@ assert.deepEqual(orbital.observe().flight.u,beforeLook.flight.u);
 orbital.configure({paused:true});const frozenOrbit=JSON.stringify(orbital.observe().flight);orbital.advance(1);assert.equal(JSON.stringify(orbital.observe().flight),frozenOrbit);
 orbital.configure({paused:false,speed:3});orbital.advance(18);
 assert.equal(orbital.observe().falling,false);assert.equal(orbital.observe().paused,true);assert.equal(orbital.observe().flight.stage,'inside');
-assert.equal(orbital.node('fall').textContent,'重播绕行坠落旅程');
+assert.equal(orbital.node('fall').attributes.get('aria-label'),'重播绕行坠落旅程');assert.equal(orbital.node('fall-label').textContent,'重播');
 orbital.node('fall').fire('click');assert.equal(orbital.observe().falling,true);assert.equal(orbital.observe().paused,false);
 assert.equal(orbital.observe().flight.r,80);assert.equal(orbital.observe().flight.orbit,0);assert.equal(orbital.observe().tilt,30);
 assert.equal(orbital.observe().look,'outward');
@@ -234,4 +276,4 @@ volume.configure({paused:false});volume.advance(12);assert.equal(volume.observe(
 const finiteEvent=JSON.stringify(volume.state());assert.throws(()=>volume.configure({zoom:12}),/超出三维计算历史/);assert.equal(JSON.stringify(volume.state()),finiteEvent);
 volume.node('restore-preset').fire('click');assert.equal(volume.state().time,0);volume.configure({zoom:12});
 
-console.log('PASS: production idle drift, pointer/native gesture lifetimes, reduced-motion and pause; preset select/customize/revert/restore/reset, GRMHD controls and atomic interface rejection; paused journey and range release refinement; exposure drag remains display-only; journey resume keeps its calibrated lens; orbital scene metric locks, pause/resume, replay and reduced motion.');
+console.log('PASS: production idle drift, pointer/native gesture lifetimes, reduced-motion and pause; preset select/customize/revert/restore, camera-only reset, exact entry, log zoom, per-parameter restore, tap-to-close and C toggle, GRMHD controls and atomic interface rejection; paused journey and range release refinement; exposure drag remains display-only; journey resume keeps its calibrated lens; orbital scene metric locks, pause/resume, replay and reduced motion.');
