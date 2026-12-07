@@ -18,8 +18,18 @@
   const defaults={scene:"quasar",model:"kerr",spin:.65,charge:0,band:"visible",display:"intensity",observer:"infall",look:"flight",exposure:1,tilt:8,speed:1,density:128000,zoom:1,yaw:0,falling:false};
   const state={...defaults,paused:reducedMotion.matches,time:0,viewZoom:defaults.zoom,reducedMotion:reducedMotion.matches,drift:0,flightRadius:null,flightLens:null,waitingForData:false,nativeObservationStart:null};
   const fields=Object.fromEntries(["spin","charge","tilt","speed","density","zoom","exposure"].map(key=>[key,document.getElementById(key)]));
+  // Exact-entry number fields sit beside their sliders. Density keeps a named
+  // tier readout instead, because its useful choices are coarse.
+  const valueInputs=Object.fromEntries(["spin","charge","tilt","zoom","exposure","speed"].map(key=>[key,document.getElementById(`${key}-value`)]));
   // The scene selector has its own ID; #scene is the existing canvas container.
   const choices=Object.fromEntries(["scene","band","display","observer","look"].map(key=>[key,document.getElementById(key==="scene"?"scene-choice":key)]));
+  const shortcuts=document.getElementById("shortcuts");
+  // The zoom slider is logarithmic in magnification, matching wheel and pinch
+  // zoom; state, validation and the number field stay in real magnification.
+  const zoomSpan=Math.log(navigation.limits.max/navigation.limits.min);
+  const zoomToPosition=zoom=>Math.log(zoom/navigation.limits.min)/zoomSpan;
+  const positionToZoom=position=>navigation.clampZoom(Math.round(navigation.limits.min*Math.exp(position*zoomSpan)*100)/100);
+  const compactViewport=()=>(window.innerWidth||scene.getBoundingClientRect().width)<=600;
   let renderer;
   let frame = 0;
   let lastTime = 0;
@@ -151,7 +161,17 @@
     // Assigning even the same canvas dimensions clears its drawing buffer.
     // Duplicate resize/fullscreen notifications must preserve the cached image.
     const surface=activeCanvas();if(surface.width!==size.width)surface.width=size.width;if(surface.height!==size.height)surface.height=size.height;requestRender();
-    syncPanelLayout();
+    syncAccordion();syncPanelLayout();
+  }
+  function syncAccordion() {
+    // Phones keep one group open through native exclusive details, so an open
+    // group never pushes the next one out of the short sheet. Desktop panels
+    // keep any combination open. Adding the name closes all but the first open group.
+    const compact=compactViewport();
+    document.querySelectorAll(".control-group").forEach(group=>{
+      if(compact&&group.getAttribute("name")!=="control-groups")group.setAttribute("name","control-groups");
+      else if(!compact&&group.hasAttribute("name"))group.removeAttribute("name");
+    });
   }
   function syncPanelLayout() {
     if(!shell.open){
@@ -283,9 +303,29 @@
   }
   // Compare effective spin/charge, not dormant slider values in metrics that
   // suppress them. Framing, playback, display and exposure are independent.
-  function isPresetCustomized(model) {
-    const preset=astrophysics.scenes[state.scene],same=(a,b)=>Math.abs(a-b)<=1e-9;
-    return state.model!==preset.model||!same(model.spin,preset.spin)||!same(model.charge||0,preset.charge)||state.band!==preset.band;
+  // The header names what changed, so the reason no longer needs its own paragraph.
+  function presetDeviations(model) {
+    const preset=astrophysics.scenes[state.scene],same=(a,b)=>Math.abs(a-b)<=1e-9,changed=[];
+    if(state.model!==preset.model)changed.push("时空");
+    if(!same(model.spin,preset.spin))changed.push("自旋");
+    if(!same(model.charge||0,preset.charge))changed.push("电荷");
+    if(state.band!==preset.band)changed.push("波段");
+    return changed;
+  }
+  function isPresetCustomized(model) {return presetDeviations(model).length>0;}
+  // Double-clicking a parameter name restores the value the current scene starts with.
+  function presetValue(key) {
+    const preset=astrophysics.scenes[state.scene];
+    return {spin:preset.spin,charge:preset.charge,tilt:preset.tilt,zoom:defaults.zoom,exposure:defaults.exposure,speed:defaults.speed,density:defaults.density}[key];
+  }
+  // Named tiers make the sampling budget readable; the exact ray count stays beside them.
+  function densityLabel(value) {
+    if(!renderer.physical)return value.toLocaleString("zh-CN");
+    const tier=value<=64000?"流畅":value<=160000?"均衡":value<=288000?"精细":"极致";
+    return `${tier} · ${value.toLocaleString("zh-CN")}`;
+  }
+  function formatEntry(key,model) {
+    return {spin:()=>model.spin.toFixed(3),charge:()=>(model.charge||0).toFixed(2),tilt:()=>String(state.tilt),zoom:()=>state.zoom.toFixed(2),exposure:()=>state.exposure.toFixed(2),speed:()=>state.speed.toFixed(1)}[key]();
   }
   function updateTimingReadout() {
     const metrics=renderer.metrics,source=metrics?.timingSource;
@@ -302,9 +342,12 @@
     document.querySelector("#particle-count").textContent=`${renderer.count().toLocaleString("zh-CN")} ${renderer.physical?"光线":"PT"}${progress}`;
   }
   function updateSolverReadout(recorded,metrics={}) {
-    const readout=document.querySelector("#solver-readout");readout.hidden=!recorded;if(!recorded)return;
+    // The solver disclosure exists only for data-driven scenes; its summary carries the live status.
+    const readout=document.querySelector("#solver-readout");readout.hidden=!recorded;document.querySelector("#solver-group").hidden=!recorded;if(!recorded)return;
     const stateLabel={loading:"初始化",ready:"持续求解",computing:"计算中",backpressure:"等待缓存消费",paused:"求解暂停",unavailable:"有限片段回退",failed:"求解失败","finite-3d":"全局三维 GRMHD 历史"}[metrics.continuationStatus]||"持续求解准备中";
-    document.querySelector("#solver-status").textContent=metrics.dataStatus==="error"?"历史未能载入":stateLabel;
+    const solverState=metrics.dataStatus==="error"?"历史未能载入":stateLabel;
+    document.querySelector("#solver-status").textContent=solverState;
+    const solverMeta=document.querySelector("#solver-meta");if(solverMeta.textContent!==solverState)solverMeta.textContent=solverState;
     const ready=metrics.dataStatus==="ready";
     document.querySelector("#solver-grid").textContent=ready?`${metrics.grmhdResolution.join(" × ")} · ${metrics.grmhdFrames} 个计算快照`:"网格与历史待校验";
     document.querySelector("#solver-latest").textContent=ready?`最新 t=${metrics.latestSimulationTime.toFixed(0)}`:"等待计算数据";
@@ -327,34 +370,55 @@
     const model=renderer.physical?astrophysics.model(state):physics.model(state);
     const recorded=renderer.physical&&model.recorded,volume=recorded&&model.flow==="grmhd3d";
     const orbital=renderer.physical&&Boolean(model.orbit);
-    const customized=isPresetCustomized(model);
-    document.querySelector("#preset-customized").hidden=!customized;
-    document.querySelector("#preset-customized-help").hidden=!customized;
+    // Recorded data and the orbital trajectory both fix the metric.
+    const locked=recorded||orbital;
+    const deviations=presetDeviations(model),customized=deviations.length>0;
+    const customizedLabel=document.querySelector("#preset-customized");
+    customizedLabel.hidden=!customized;customizedLabel.textContent=customized?`已自定义：${deviations.join("、")}`:"已自定义";
     document.querySelector("#restore-preset").hidden=!customized&&!volume;
     document.querySelector("#restore-preset").textContent=volume?"重置三维场景":"恢复预设";
+    document.querySelector("#preset-status").hidden=!customized&&!volume;
+    // A referenced description is read even while hidden, so reference it only while it applies.
+    choices.scene.setAttribute("aria-describedby",customized?"preset-customized preset-help":"preset-help");
     let metricHelp="调整当前场景预设的物理参数。";
     if(volume)metricHelp="三维数据固定为史瓦西时空，a=0、Q=0；选择其它热盘预设可调整时空。";
     else if(recorded)metricHelp="模拟数据固定为克尔时空，a=0.9375、Q=0；请先选择热盘预设再调整时空。";
     else if(orbital)metricHelp="绕行坠落轨迹采用无自旋、无电荷的史瓦西时空；选择其它热盘预设可切换时空。";
-    document.querySelector("#physics-help").textContent=metricHelp;
-    document.querySelector("#preset-help").textContent=volume?"原生求解器计算全局三维状态；网页实时追踪光线，计算历史不循环。":orbital?"实时计算轨迹、弯曲光路与转动发光结构；展开“镜头与播放”开始旅程。":"载入一组物理参数、波段与初始视角。";
+    // A locked metric shows one notice in place of disabled spacetime controls.
+    const physicsHelp=document.querySelector("#physics-help");physicsHelp.textContent=metricHelp;physicsHelp.hidden=!locked;
+    // Phones hide only the generic hint; scene-specific hints stay visible.
+    const presetHelp=document.querySelector("#preset-help");presetHelp.classList.toggle("generic",!volume&&!orbital);
+    presetHelp.textContent=volume?"原生求解器计算全局三维状态；网页实时追踪光线，计算历史不循环。":orbital?"实时计算轨迹、弯曲光路与转动发光结构；点击下方“旅程”开始。":"载入一组物理参数、波段与初始视角。";
     const observerHelp=orbital?"E=1、L=3.995 · 轨道倾角决定飞行平面；回放速度缩放固有时间。":"按固有时间沿自由落体轨迹移动，计算运动像差与频移。";
     document.querySelector("#observer-help").textContent=state.observer==="static"?"静止观察仅限能层以外；启动旅程会切换到自由落体。":observerHelp;
     document.querySelector("#look-control").hidden=!orbital||state.observer!=="infall";
     document.querySelector('label[for="tilt"]').textContent=orbital&&state.observer==="infall"?"轨道倾角":"盘面仰角";
+    // Spin and charge rows appear only for the metrics that use them.
+    const spinActive=["kerr","kerr-newman"].includes(state.model),chargeActive=["reissner","kerr-newman"].includes(state.model);
+    document.querySelector("#model-control").hidden=locked;
+    document.querySelector("#spin-row").hidden=locked||!spinActive;
+    document.querySelector("#charge-row").hidden=locked||!chargeActive||!renderer.physical;
     const spinBound=Math.sqrt(Math.max(0,.998**2-(model.charge||0)**2));
     fields.spin.min=String(-spinBound);fields.spin.max=String(spinBound);
     fields.charge.max=String(Math.min(.95,Math.sqrt(Math.max(0,.998**2-model.spin**2))));
-    const values={spin:model.spin.toFixed(3),charge:(model.charge||0).toFixed(2),tilt:`${state.tilt}°`,speed:`${state.speed.toFixed(1)} ×`,density:state.density.toLocaleString("zh-CN"),zoom:`${state.zoom.toFixed(1)} ×`,exposure:`${state.exposure.toFixed(2)} ×`};
+    const values={spin:model.spin.toFixed(3),charge:(model.charge||0).toFixed(2),tilt:`${state.tilt}°`,speed:`${state.speed.toFixed(1)} ×`,density:densityLabel(state.density),zoom:`${state.zoom.toFixed(1)} ×`,exposure:`${state.exposure.toFixed(2)} ×`};
     Object.entries(fields).forEach(([key,element])=>{
-      const value=key==="spin"?model.spin:key==="charge"?(model.charge||0):state[key];element.value=String(value);
+      const value=key==="spin"?model.spin:key==="charge"?(model.charge||0):state[key];
+      const position=key==="zoom"?zoomToPosition(value):value;element.value=String(position);
       const span=Number(element.max)-Number(element.min);
-      element.style.setProperty("--progress",`${span>0?(value-Number(element.min))/span*100:0}%`);
-      element.setAttribute("aria-valuetext",values[key]);document.getElementById(`${key}-value`).textContent=values[key];
+      element.style.setProperty("--progress",`${span>0?(position-Number(element.min))/span*100:0}%`);
+      element.setAttribute("aria-valuetext",values[key]);
     });
+    document.getElementById("density-value").textContent=values.density;
     // Native sliders expose the joint subextremal constraint before input.
-    fields.spin.disabled=!["kerr","kerr-newman"].includes(state.model)||recorded;
-    fields.charge.disabled=!["reissner","kerr-newman"].includes(state.model)||recorded||!renderer.physical;
+    fields.spin.disabled=!spinActive||recorded;
+    fields.charge.disabled=!chargeActive||recorded||!renderer.physical;
+    // Number fields mirror their sliders, but never overwrite one the person is typing in.
+    for(const [key,box] of Object.entries(valueInputs)){
+      if(document.activeElement!==box)box.value=formatEntry(key,model);
+      box.disabled=fields[key].disabled;
+      if(key==="spin"||key==="charge"){box.min=fields[key].min;box.max=fields[key].max;}
+    }
     Object.entries(choices).forEach(([key,element])=>element.value=state[key]);
     // The current hot-plasma solver is monochromatic at 230 GHz. Disabling
     // other bands is preferable to presenting a single-frequency value as a
@@ -371,6 +435,21 @@
       button.disabled=incompatible||!renderer.physical&&["reissner","kerr-newman"].includes(button.dataset.model);
       button.title=incompatible?metricHelp:"";
     });
+    // Collapsed group headers summarize their current values.
+    const metricName={schwarzschild:"史瓦西",kerr:"克尔",reissner:"带电静止","kerr-newman":"带电旋转"}[state.model];
+    const trim=value=>String(Number(value.toFixed(4)));
+    document.querySelector("#physics-meta").textContent=[metricName,spinActive?`a ${trim(model.spin)}`:"",chargeActive?`Q ${trim(model.charge||0)}`:"",locked?"已锁定":""].filter(Boolean).join(" · ");
+    document.querySelector("#imaging-meta").textContent=`${{visible:"可见光",xray:"X 射线",radio:"230 GHz",bolometric:"总辐射"}[state.band]} · ${{intensity:"强度",linear:"线偏振",circular:"圆偏振",accuracy:"精度诊断"}[state.display]} · ${state.exposure.toFixed(2)}×`;
+    document.querySelector("#camera-meta").textContent=`${state.falling?"旅程中":state.observer==="static"?"静止观察":"自由落体"} · ${state.tilt}° · ${state.zoom.toFixed(1)}×`;
+    // Model notes show the paragraphs that describe the current scene; general notes always show.
+    const sceneInfo=astrophysics.scenes[state.scene],notes=new Set(["all"]);
+    if(sceneInfo.flow==="thermal")notes.add("thermal");
+    if(sceneInfo.flow==="grmhd")notes.add("grmhd");
+    if(sceneInfo.flow==="grmhd3d")notes.add("grmhd3d");
+    if(state.scene==="plunge")notes.add("plunge");
+    if(state.scene==="hotspot")notes.add("hotspot");
+    if(chargeActive)notes.add("charged");
+    document.querySelectorAll("[data-note]").forEach(note=>{note.hidden=!notes.has(note.dataset.note);});
     document.querySelector("#computational-radius-value").textContent=renderer.physical?`${model.computationalRadius} r_g`:"投影示意";
     document.querySelector("#observer-distance-value").textContent=renderer.physical?`${model.initialObserverDistance} r_g`:"投影示意";
     updateTimingReadout();
@@ -383,10 +462,12 @@
     document.querySelector("#pause-icon").setAttribute("d",state.paused?"M6 4l9 6-9 6Z":"M7 4v12M13 4v12");
     updateSampleReadout();
     document.querySelector("#render-state").textContent=renderer.kind==="canvas"?"兼容示意":state.paused?"画面已暂停":"相对论辐射成像";
+    // The journey lives in the fixed action row: a short visible label inside a full accessible name.
     const fallButton=document.querySelector("#fall"),completed=orbital&&Number.isFinite(state.flightRadius)&&state.flightRadius<=astrophysics.minimumRadius(model,"infall")+1e-9;
     fallButton.disabled=!renderer.physical||state.reducedMotion;fallButton.setAttribute("aria-pressed",String(state.falling));
-    const journey=orbital?"绕行坠落旅程":"自由落体旅程",start=completed?"重播":"开始";
-    fallButton.textContent=state.falling?`停止${journey}`:`${start}${journey}`;
+    const journey=orbital?"绕行坠落旅程":"自由落体旅程",start=completed?"重播":"开始",fallName=state.falling?`停止${journey}`:`${start}${journey}`;
+    fallButton.setAttribute("aria-label",fallName);fallButton.title=fallName;
+    document.querySelector("#fall-label").textContent=state.falling?"停止":completed?"重播":"旅程";
     updateSolverReadout(recorded,renderer.metrics);if(message)status.textContent=message;
   }
   // Selection and restoration use exactly the same initial physics/camera
@@ -449,15 +530,48 @@
     if(becamePaused)renderer.refine?.();
     updateUI(message);requestRender();return snapshot();
   }
+  // On phones the sheet steps aside while a slider is dragged: everything but
+  // the active row turns invisible so the image stays in view. A tap without
+  // movement never triggers it, so a plain click does not flash the panel.
+  let adjusting=null;
+  const endAdjusting=()=>{if(!adjusting)return;adjusting.row.classList.remove("is-adjusting");panel.classList.remove("adjusting");adjusting=null;};
   Object.entries(fields).forEach(([key,element])=>{
-    element.addEventListener("input",()=>{try{applySettings({[key]:Number(element.value)});}catch(error){updateUI(error.message);}});
-    element.addEventListener("pointerdown",event=>{if(event.button!==0)return;if(key!=="exposure")rangePointers.add(event.pointerId);markDriftInteraction();requestRender();});
+    element.addEventListener("input",()=>{try{applySettings({[key]:key==="zoom"?positionToZoom(Number(element.value)):Number(element.value)});}catch(error){updateUI(error.message);}});
+    element.addEventListener("pointerdown",event=>{
+      if(event.button!==0)return;if(key!=="exposure")rangePointers.add(event.pointerId);
+      const row=element.closest?.(".parameter");
+      if(row&&compactViewport()){endAdjusting();adjusting={id:event.pointerId,row,x:event.clientX,y:event.clientY,active:false};}
+      markDriftInteraction();requestRender();
+    });
+  });
+  document.addEventListener("pointermove",event=>{
+    if(!adjusting||adjusting.active||adjusting.id!==event.pointerId||Math.hypot(event.clientX-adjusting.x,event.clientY-adjusting.y)<4)return;
+    adjusting.active=true;adjusting.row.classList.add("is-adjusting");panel.classList.add("adjusting");
   });
   const finishRange=event=>{
+    if(adjusting?.id===event.pointerId)endAdjusting();
     if(!rangePointers.delete(event.pointerId))return;
     markDriftInteraction();renderer.refine?.();requestRender();
   };
   document.addEventListener("pointerup",finishRange);document.addEventListener("pointercancel",finishRange);
+  // Exact entry commits on Enter or blur. Out-of-range input is clamped to the
+  // slider's current bounds, which already include the joint spin/charge limit.
+  Object.entries(valueInputs).forEach(([key,box])=>box.addEventListener("change",()=>{
+    const raw=Number(box.value);
+    if(box.value.trim()===""||!Number.isFinite(raw)){updateUI("请输入有效数值。");box.value=formatEntry(key,renderer.physical?astrophysics.model(state):physics.model(state));return;}
+    const [min,max]=key==="zoom"?[navigation.limits.min,navigation.limits.max]:[Number(fields[key].min),Number(fields[key].max)];
+    const value=Math.min(max,Math.max(min,raw));
+    try{applySettings({[key]:value},value===raw?undefined:`已限制在 ${Number(min.toFixed(3))} 至 ${Number(max.toFixed(3))} 之间。`);}
+    catch(error){updateUI(error.message);}
+    box.value=formatEntry(key,renderer.physical?astrophysics.model(state):physics.model(state));
+  }));
+  Object.keys(fields).forEach(key=>{
+    const label=document.getElementById(`${key}-label`);
+    label.addEventListener("dblclick",event=>{
+      event.preventDefault();if(fields[key].disabled)return;
+      try{applySettings({[key]:presetValue(key)},`已恢复“${label.textContent}”的预设值。`);}catch(error){updateUI(error.message);}
+    });
+  });
   Object.entries(choices).forEach(([key,element])=>element.addEventListener("change",()=>{try{applySettings({[key]:element.value});}catch(error){updateUI(error.message);}}));
   document.querySelectorAll("[data-model]").forEach(button=>button.addEventListener("click",()=>{try{
     const model=button.dataset.model,patch={model};
@@ -477,7 +591,13 @@
     applySettings({...patch,falling:!state.falling,paused:state.falling},state.falling?"旅程已停止，暂停在当前观察位置。":description);
   });
   document.querySelector("#restore-preset").addEventListener("click",()=>{gestures.cancel();applySettings({scene:state.scene},"已恢复场景预设的物理参数、波段与初始视角。");});
-  document.querySelector("#reset").addEventListener("click",()=>{gestures.cancel();applySettings({...defaults},"观测参数已重置。");});
+  // Reset returns only the current scene's initial camera. Scene, physics, band,
+  // display and playback intent stay as chosen; "恢复预设" restores physics.
+  document.querySelector("#reset").addEventListener("click",()=>{
+    gestures.cancel();const preset=astrophysics.scenes[state.scene];
+    try{applySettings({tilt:preset.tilt,zoom:defaults.zoom,yaw:defaults.yaw,observer:preset.observer||defaults.observer,look:defaults.look,falling:false},"视角已复位到当前场景的初始镜头。");}
+    catch(error){updateUI(error.message);}
+  });
 
   shell.addEventListener("toggle",event=>{
     // Native details events are currently non-bubbling, but keep the target
@@ -485,18 +605,48 @@
     if(event.target&&event.target!==shell)return;
     toggle.title=shell.open?"收起观测控制":"展开观测控制";
     toggle.setAttribute("aria-label",shell.open?"收起观测控制":"展开观测控制");
+    if(!shell.open)endAdjusting();
     // The view pans away from the open panel so the hole never sits behind it.
     scene.classList.toggle("controls-open",shell.open);
     syncPanelLayout();
     requestAnimationFrame(syncPanelLayout);
     markDriftInteraction();
   });
+  // The shortcut sheet is a native modal dialog; browsers without it keep the canvas help text.
+  const shortcutsButton=document.getElementById("shortcuts-open");
+  shortcutsButton.hidden=typeof shortcuts.showModal!=="function";
+  const openShortcuts=()=>{if(!shortcuts.open&&typeof shortcuts.showModal==="function")shortcuts.showModal();};
+  shortcutsButton.addEventListener("click",openShortcuts);
+  // A click on the backdrop closes the dialog; its own padding belongs to the form.
+  shortcuts.addEventListener("click",event=>{if(event.target===shortcuts)shortcuts.close();});
+  const editing=target=>typeof target?.matches==="function"&&target.matches('input:not([type="range"]),select,textarea,[contenteditable]:not([contenteditable="false"])');
   document.addEventListener("keydown",event=>{
-    if(event.key!=="Escape")return;
-    if(shell.open){shell.open=false;toggle.focus();}
-    else if(state.zoom>navigation.limits.orbitStart){event.preventDefault();gestures.cancel();markDriftInteraction();applySettings({zoom:1},"已返回远观视角。");}
+    // The open modal owns Esc and focus.
+    if(shortcuts.open||event.isComposing)return;
+    if(event.key==="Escape"){
+      if(shell.open){shell.open=false;toggle.focus();}
+      else if(state.zoom>navigation.limits.orbitStart){event.preventDefault();gestures.cancel();markDriftInteraction();applySettings({zoom:1},"已返回远观视角。");}
+      return;
+    }
+    if(event.ctrlKey||event.metaKey||event.altKey||editing(event.target))return;
+    if(event.key==="c"||event.key==="C"){
+      event.preventDefault();const closing=shell.open;shell.open=!closing;
+      // Focus inside a closing panel would be lost; hand it to the entry button.
+      if(closing&&shell.contains(document.activeElement))toggle.focus();
+    } else if(event.key==="?"){event.preventDefault();openShortcuts();}
   });
-  document.addEventListener("pointerdown",event=>{if(shell.open&&!shell.contains(event.target))shell.open=false;});
+  // Only a tap outside the panel closes it. Drags, pinches and wheel zoom on
+  // the image keep it open, so a setting can be compared from any angle.
+  let outsidePress=null;
+  document.addEventListener("pointerdown",event=>{
+    const outside=shell.open&&!shell.contains(event.target)&&!shortcuts.contains(event.target);
+    outsidePress=outside&&event.isPrimary!==false?{id:event.pointerId,x:event.clientX,y:event.clientY}:null;
+  });
+  document.addEventListener("pointerup",event=>{
+    const press=outsidePress;outsidePress=null;
+    if(press&&press.id===event.pointerId&&shell.open&&Math.hypot(event.clientX-press.x,event.clientY-press.y)<=6)shell.open=false;
+  });
+  document.addEventListener("pointercancel",()=>{outsidePress=null;});
   const fullButton=document.querySelector("#fullscreen");
   // Only expose full screen when the browser can perform the action. The
   // remaining native buttons fill the shared action row on unsupported phones.
@@ -508,7 +658,8 @@
       else status.textContent="此浏览器暂不支持全屏，请尝试横屏观测。";
     } catch {status.textContent="未能进入全屏，请允许全屏后重试。";}
   });
-  document.addEventListener("fullscreenchange",()=>{document.querySelector("#fullscreen-label").textContent=document.fullscreenElement?"退出全屏":"全屏";fullButton.setAttribute("aria-pressed",String(Boolean(document.fullscreenElement)));resize();});
+  // Four actions share the row, so the visible label stays two characters.
+  document.addEventListener("fullscreenchange",()=>{const active=Boolean(document.fullscreenElement);document.querySelector("#fullscreen-label").textContent=active?"退出":"全屏";fullButton.setAttribute("aria-label",active?"退出全屏":"进入全屏");fullButton.setAttribute("aria-pressed",String(active));resize();});
   document.addEventListener("visibilitychange",()=>{if(document.hidden){renderer.setSolverActive?.(false);if(frame)cancelAnimationFrame(frame);frame=0;}else requestRender();});
   reducedMotion.addEventListener("change",event=>{state.reducedMotion=event.matches;if(event.matches)applySettings({paused:true,falling:false},"已按减少动态效果偏好暂停；可播放物质演化，镜头保持静止。");else {updateUI();requestRender();}});
 
@@ -516,7 +667,7 @@
   // The gesture owner holds idle drift for captured pointers and native trackpad
   // gestures alike; ignored buttons never latch a hold, and wheel uses the idle window.
   const gestures=navigation.bind(surface,{read:()=>state,change:settings=>{markDriftInteraction();applySettings(settings);},finish:()=>{markDriftInteraction();renderer.refine?.();requestRender();}});
-  window.addEventListener("blur",()=>{gestures.cancel();if(rangePointers.size){rangePointers.clear();renderer.refine?.();requestRender();}});
+  window.addEventListener("blur",()=>{gestures.cancel();endAdjusting();if(rangePointers.size){rangePointers.clear();renderer.refine?.();requestRender();}});
   window.addEventListener("pagehide",event=>{if(!event.persisted)gestures.dispose();});
   surface.addEventListener("keydown",event=>{
     if(event.ctrlKey||event.metaKey)return;

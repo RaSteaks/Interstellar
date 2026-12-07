@@ -133,7 +133,7 @@ fs.mkdirSync(output,{recursive:true});
   // real journey action. Node checks cover uninterrupted full-route playback.
   await configure({falling:false,paused:true,zoom:12});
   await page.waitForFunction(()=>observationTools.get_observation.execute({}).flight.stage==='inside');
-  await page.locator('#fall').click();await page.waitForFunction(()=>document.getElementById('fall').textContent==='重播绕行坠落旅程');
+  await page.locator('#fall').click();await page.waitForFunction(()=>document.getElementById('fall').getAttribute('aria-label')==='重播绕行坠落旅程');
   await page.locator('#fall').click();await configure({paused:true});
   observation=await observe();assert.ok(observation.flight.r>79);assert.equal(observation.falling,true);
   assert.equal(observation.look,'outward');

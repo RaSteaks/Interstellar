@@ -11,7 +11,7 @@ const base=process.argv[2]||'http://127.0.0.1:8765';
 const output=path.join(__dirname,'../verification/mobile-controls');
 // Cover narrow, normal, short (including growing custom header), and wide layouts.
 const cases=[{scene:'quasar',width:320,height:568},{scene:'m87',width:390,height:844},{scene:'quasar',width:390,height:520},{scene:'m87',width:430,height:568}];
-const groups=['physics-group','imaging-group','camera-group','model-group'];
+const groups=['physics-group','imaging-group','camera-group','solver-group','model-group'];
 const stateKeys=['scene','model','spin','charge','band','display','exposure','tilt','density','zoom','observer','paused','falling','presetCustomized'];
 const pickState=observation=>Object.fromEntries(stateKeys.map(key=>[key,observation[key]]));
 const overlap=(a,b)=>a.left<b.right-.5&&a.right>b.left+.5&&a.top<b.bottom-.5&&a.bottom>b.top+.5;
@@ -69,7 +69,7 @@ const closeTo=(a,b,message)=>assert.ok(Math.abs(a-b)<=1,message+': '+a+' vs '+b)
     return [.25,.5,.75].map(fraction=>{
       panel.scrollTop=(panel.scrollHeight-panel.clientHeight)*fraction;
       const h=header.getBoundingClientRect(),style=getComputedStyle(header),hit=document.elementFromPoint(h.left+3,h.top+3);
-      return {fraction,scrollTop:panel.scrollTop,header:box(header),close:box(toggle),position:style.position,background:style.backgroundColor,opacity:style.opacity,zIndex:style.zIndex,headerOwnsTopLayer:hit===header||header.contains(hit),labels:Array.from(header.querySelectorAll('.eyebrow,#controls-title,.preset-heading > label,#preset-customized,#scene-choice')).filter(element=>element.getBoundingClientRect().height>0).map(element=>({name:element.id||element.className,box:box(element)}))};
+      return {fraction,scrollTop:panel.scrollTop,header:box(header),close:box(toggle),position:style.position,background:style.backgroundColor,opacity:style.opacity,zIndex:style.zIndex,headerOwnsTopLayer:hit===header||header.contains(hit),labels:Array.from(header.querySelectorAll('.eyebrow,#controls-title,.preset-heading > label,#preset-customized,#restore-preset,#scene-choice')).filter(element=>element.getBoundingClientRect().height>0).map(element=>({name:element.id||element.className,box:box(element)}))};
     });
   });
   const assertShortHeader=probes=>{
@@ -100,7 +100,17 @@ const closeTo=(a,b,message)=>assert.ok(Math.abs(a-b)<=1,message+': '+a+' vs '+b)
       try{
         const page=await initialize(context);await configure(page,{scene,paused:true,density:16000,observer:'static',exposure:1.35,zoom:1.15});await settle(page);
         await page.locator('.control-toggle').click();
-        for(const id of groups)if(await page.locator('#'+id).getAttribute('open')===null)await page.locator('#'+id+' > summary').click();
+        // Phones keep one disclosure open at a time. Open each available group in
+        // turn, confirm it is the only open one, and check every target inside it.
+        const groupTargets=[];
+        for(const id of groups){
+          if(id==='solver-group'&&scene!=='m87'){assert.equal(await page.locator('#'+id).isVisible(),false,'Solver group shown for a thermal scene');continue;}
+          if(await page.locator('#'+id).getAttribute('open')===null)await page.locator('#'+id+' > summary').click();
+          const opened=await page.locator('.control-group').evaluateAll(elements=>elements.filter(element=>element.open).map(element=>element.id));
+          assert.deepEqual(opened,[id],'Phone groups are not exclusive');
+          if(id==='solver-group')assert.equal(await page.locator('#solver-readout').isVisible(),true,'Solver readout hidden inside its open group');
+          groupTargets.push(...await page.locator('#'+id).evaluate(group=>Array.from(group.querySelectorAll('summary,button,input,select,a')).filter(element=>element.getBoundingClientRect().width>0&&element.getBoundingClientRect().height>0).map(element=>({name:element.id||element.textContent.trim(),box:element.getBoundingClientRect().toJSON()}))));
+        }
         // Start geometry inspection at the header, then exercise actual scroll
         // containers separately from the fixed playback/action row.
         await page.locator('#controls').evaluate(element=>{element.scrollTop=0;});
@@ -109,9 +119,9 @@ const closeTo=(a,b,message)=>assert.ok(Math.abs(a-b)<=1,message+': '+a+' vs '+b)
           const panel=document.getElementById('controls'),scroll=panel.querySelector('.control-scroll'),box=element=>element.getBoundingClientRect().toJSON();
           const visible=element=>element.getBoundingClientRect().width>0&&element.getBoundingClientRect().height>0;
           return {width:innerWidth,height:innerHeight,documentWidth:document.documentElement.scrollWidth,panel:box(panel),close:box(document.querySelector('.control-toggle')),header:box(panel.querySelector('.panel-top')),footer:box(panel.querySelector('.panel-actions')),scroll:{box:box(scroll),width:scroll.scrollWidth,clientWidth:scroll.clientWidth,height:scroll.scrollHeight,clientHeight:scroll.clientHeight},
-            labels:Array.from(panel.querySelectorAll('.eyebrow,.panel-code,#controls-title,.panel-subtitle,.preset-heading > label,#preset-customized,#scene-choice')).filter(visible).map(element=>({name:element.id||element.className,box:box(element)})),
+            labels:Array.from(panel.querySelectorAll('.eyebrow,#controls-title,.preset-heading > label,#preset-customized,#restore-preset,#scene-choice')).filter(visible).map(element=>({name:element.id||element.className,box:box(element)})),
             targets:Array.from(document.querySelectorAll('#control-shell summary,#controls button,#controls input[type="range"],#controls select,#controls a')).filter(visible).map(element=>({name:element.id||element.textContent.trim(),box:box(element)})),
-            selects:Array.from(panel.querySelectorAll('select')).map(element=>({id:element.id,font:parseFloat(getComputedStyle(element).fontSize)})),solverInModel:document.getElementById('model-group').contains(document.getElementById('solver-readout'))};
+            selects:Array.from(panel.querySelectorAll('select,input[type="number"]')).map(element=>({id:element.id,font:parseFloat(getComputedStyle(element).fontSize)})),solverGrouped:document.getElementById('solver-group').contains(document.getElementById('solver-readout'))};
         });
         assert.equal(layout.width,viewport.width);assert.equal(layout.documentWidth,viewport.width,'Document has horizontal overflow');
         assertBounds(layout.panel,layout.width,layout.height,'Mobile sheet');assertBounds(layout.close,layout.width,layout.height,'Close control');
@@ -119,13 +129,13 @@ const closeTo=(a,b,message)=>assert.ok(Math.abs(a-b)<=1,message+': '+a+' vs '+b)
         for(const label of layout.labels)assert.equal(overlap(layout.close,label.box),false,'Close overlaps header content '+label.name);
         assert.equal(overlap(layout.close,layout.footer),false,'Close control overlaps footer');
         assert.ok(layout.scroll.width<=layout.scroll.clientWidth+1,'Parameter group content has horizontal overflow');
-        for(const target of layout.targets){
+        for(const target of [...layout.targets,...groupTargets]){
           assert.ok(target.box.width>=43.5&&target.box.height>=43.5,'Touch target below 44px: '+JSON.stringify(target));
           assert.ok(target.box.left>=layout.panel.left-.5&&target.box.right<=layout.panel.right+.5,'Control exceeds sheet width: '+target.name);
         }
-        for(const select of layout.selects)assert.ok(select.font>=16,'Native mobile select text below 16px: '+select.id);
-        assert.equal(layout.solverInModel,true,'Solver details remain outside the model disclosure');
-        assert.equal(await page.locator('#solver-readout').isVisible(),scene==='m87');
+        for(const select of layout.selects)assert.ok(select.font>=16,'Native mobile select or number text below 16px: '+select.id);
+        assert.equal(layout.solverGrouped,true,'Solver details left their own disclosure');
+        assert.equal(await page.locator('#solver-group').isVisible(),scene==='m87');
         let scrolling,customHeader=null;
         if(viewport.height>520){
           assert.ok(layout.scroll.height>layout.scroll.clientHeight,'Expanded mobile groups do not provide an independent scroll region');
@@ -138,6 +148,7 @@ const closeTo=(a,b,message)=>assert.ok(Math.abs(a-b)<=1,message+': '+a+' vs '+b)
           // header. The close control must remain with that header at each
           // intermediate offset instead of covering physical readouts/text.
           const probes=await shortScrollProbe(page);assertShortHeader(probes);
+          await page.locator('#imaging-group > summary').click();
           const exposure=await reachableControl(page,'exposure',viewport);
           await page.locator('#controls').evaluate(element=>{element.scrollTop=element.scrollHeight;});
           const reset=await reachableControl(page,'reset',viewport);
@@ -195,12 +206,12 @@ const closeTo=(a,b,message)=>assert.ok(Math.abs(a-b)<=1,message+': '+a+' vs '+b)
       const page=await initialize(context,true);await configure(page,{paused:true,density:16000});await settle(page);await page.locator('.control-toggle').click();
       assert.equal(await page.locator('#fullscreen').isVisible(),false,'Unsupported fullscreen action remains visible');
       const actions=await page.locator('.scene-tools button').evaluateAll(elements=>elements.filter(element=>element.getBoundingClientRect().height>0).map(element=>({id:element.id,box:element.getBoundingClientRect().toJSON()}))),row=await rect(page.locator('.scene-tools'));
-      assert.deepEqual(actions.map(action=>action.id),['pause','reset']);closeTo(actions[0].box.width,actions[1].box.width,'Unsupported-fullscreen actions have unequal widths');closeTo(actions[1].box.right,row.right,'Unsupported fullscreen leaves an empty action column');
-      assert.ok(actions[0].box.width>=44&&actions[0].box.height>=44);assert.ok(actions[1].box.width>=44&&actions[1].box.height>=44);
+      assert.deepEqual(actions.map(action=>action.id),['pause','fall','reset']);for(const action of actions)closeTo(action.box.width,actions[0].box.width,'Unsupported-fullscreen actions have unequal widths');closeTo(actions[2].box.right,row.right,'Unsupported fullscreen leaves an empty action column');
+      for(const action of actions)assert.ok(action.box.width>=44&&action.box.height>=44);
       report.unsupportedFullscreen={actions,row};await page.screenshot({path:path.join(output,'unsupported-fullscreen.png')});
     }finally{await context.close();activePage=null;}
     assert.deepEqual(report.errors,[]);report.pass=true;
-    console.log('PASS: 4 representative mobile scene/viewport cases, header close separation, touch targets, native select fonts, scrolling, preserved state/focus, live resize image/cache and unsupported fullscreen.');
+    console.log('PASS: 4 representative mobile scene/viewport cases, exclusive groups, header close separation, touch targets, native select/number fonts, scrolling, preserved state/focus, live resize image/cache and unsupported fullscreen.');
   }catch(error){
     report.pass=false;report.failure={message:String(error),stack:error.stack};
     if(activePage&&!activePage.isClosed())await activePage.screenshot({path:path.join(output,'failure.png')}).catch(()=>{});
