@@ -15,7 +15,7 @@ function fixture(reduced=false){
   constructor(){
    this.listeners=new Map();this.classes=new Set();this.capture=new Set();
    this.classList={toggle:(name,on)=>on?this.classes.add(name):this.classes.delete(name),contains:name=>this.classes.has(name)};
-   this.style={setProperty(){}};this.dataset={};this.open=false;this.clientHeight=900;this.attributes=new Map();
+   this.style={setProperty(){}};this.dataset={};this.open=false;this.clientHeight=900;this.attributes=new Map();this.validity={stepMismatch:false};
   }
   addEventListener(type,handler,options={}){
    const list=this.listeners.get(type)||[];list.push({handler,options});this.listeners.set(type,list);
@@ -25,7 +25,7 @@ function fixture(reduced=false){
    for(const {handler,options} of this.listeners.get(type)||[])if(!options.signal?.aborted)handler(event);
   }
   querySelector(selector){assert.equal(selector,'summary');return node('summary');}
-  setAttribute(name,value){this.attributes.set(name,value);}focus(){}contains(){return false;}
+  setAttribute(name,value){this.attributes.set(name,value);}getAttribute(name){return this.attributes.get(name)??null;}focus(){}contains(){return false;}
   setPointerCapture(id){this.capture.add(id);}
   hasPointerCapture(id){return this.capture.has(id);}
   releasePointerCapture(id){this.capture.delete(id);}
@@ -64,7 +64,12 @@ function fixture(reduced=false){
  return {advance,preference,state:()=>state,metrics:rendererMetrics,surface:node('cosmos'),shell:node('control-shell'),document,window,node,models,refinements:()=>refinements,configure:settings=>registry.get('configure_observation').execute(settings),observe:()=>registry.get('get_observation').execute({})};
 }
 
-const baseline=fixture();baseline.advance(30);near(baseline.state().drift,30*speed);
+const baseline=fixture(),initialView=baseline.observe().flight;
+baseline.advance(30);near(baseline.state().drift,30*speed);
+baseline.configure({yaw:.4,tilt:36,zoom:2});baseline.advance(.2);baseline.configure({paused:true});
+const elapsedBeforeReset=baseline.state().time;
+baseline.node('reset').fire('click');
+assert.deepEqual(baseline.observe().flight,initialView);assert.equal(baseline.state().time,elapsedBeforeReset);
 
 // Ignored mouse buttons must never create a hold that their release cannot clear.
 for(const button of [1,2]){
@@ -174,6 +179,8 @@ assert.equal(entry.node('imaging-meta').textContent,'可见光 · 强度 · 1.00
 // Only a stationary tap outside closes the panel; a drag on the image keeps it open. C toggles it.
 const tap=fixture();tap.shell.open=true;
 tap.document.fire('pointerdown',{pointerId:3,clientX:100,clientY:100});tap.document.fire('pointerup',{pointerId:3,clientX:160,clientY:130});assert.equal(tap.shell.open,true);
+tap.document.fire('pointerdown');tap.document.fire('pointermove',{clientX:150});tap.document.fire('pointermove');tap.document.fire('pointerup');assert.equal(tap.shell.open,true);
+tap.document.fire('pointerdown',{button:2});tap.document.fire('pointerup',{button:2});assert.equal(tap.shell.open,true);
 tap.document.fire('pointerdown',{pointerId:4,clientX:100,clientY:100});tap.document.fire('pointerdown',{pointerId:5,isPrimary:false,clientX:200,clientY:100});tap.document.fire('pointerup',{pointerId:4,clientX:100,clientY:100});assert.equal(tap.shell.open,true);
 tap.document.fire('pointerdown',{pointerId:6,clientX:100,clientY:100});tap.document.fire('pointerup',{pointerId:6,clientX:102,clientY:101});assert.equal(tap.shell.open,false);
 tap.document.fire('keydown',{key:'c'});assert.equal(tap.shell.open,true);

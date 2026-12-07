@@ -204,6 +204,20 @@ const closeTo=(a,b,message)=>assert.ok(Math.abs(a-b)<=1,message+': '+a+' vs '+b)
     const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:1,isMobile:engine==='webkit',hasTouch:true,reducedMotion:'reduce'});
     try{
       const page=await initialize(context,true);await configure(page,{paused:true,density:16000});await settle(page);await page.locator('.control-toggle').click();
+      // The very first spin edit reveals the preset feedback row. Its layout
+      // must wait until the pointer releases the active slider.
+      const spin=page.locator('#spin');
+      await spin.evaluate(element=>element.scrollIntoView({block:'center'}));
+      const before=await rect(spin),x=before.left+before.width/2,y=before.top+before.height/2;
+      await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+24,y,{steps:4});
+      const during=await rect(spin);
+      assert.equal((await observe(page)).presetCustomized,true);
+      assert.equal(await page.locator('#controls').evaluate(element=>element.classList.contains('adjusting')),true);
+      closeTo(during.top,before.top,'Active spin slider moved under the pointer');
+      assert.equal(await page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.id,{x:x+24,y}),'spin');
+      await page.mouse.up();assert.equal(await page.locator('#restore-preset').isVisible(),true);
+      report.spinDrag={before,during,feedbackVisibleAfterRelease:true};
+      await page.locator('#restore-preset').click();
       assert.equal(await page.locator('#fullscreen').isVisible(),false,'Unsupported fullscreen action remains visible');
       const actions=await page.locator('.scene-tools button').evaluateAll(elements=>elements.filter(element=>element.getBoundingClientRect().height>0).map(element=>({id:element.id,box:element.getBoundingClientRect().toJSON()}))),row=await rect(page.locator('.scene-tools'));
       assert.deepEqual(actions.map(action=>action.id),['pause','fall','reset']);for(const action of actions)closeTo(action.box.width,actions[0].box.width,'Unsupported-fullscreen actions have unequal widths');closeTo(actions[2].box.right,row.right,'Unsupported fullscreen leaves an empty action column');

@@ -137,6 +137,36 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
   await configure({band:'bolometric'});assert.equal((await observe()).presetCustomized,true);await configure({band:'visible'});assert.equal((await observe()).presetCustomized,false);
   await configure({scene:'charged',model:'schwarzschild',zoom:3,tilt:-18});await page.screenshot({path:path.join(output,'custom-preset-desktop.png')});obs=await observe();assert.equal(obs.scene,'charged');assert.equal(obs.presetCustomized,true);assert.equal(obs.spin,0);assert.equal(obs.charge,0);
   await page.locator('#restore-preset').click();obs=await observe();assert.equal(obs.scene,'charged');assert.equal(obs.model,'kerr-newman');assert.equal(obs.spin,.55);assert.equal(obs.charge,.6);assert.equal(obs.tilt,18);assert.equal(obs.zoom,1);assert.equal(obs.paused,true);assert.equal(obs.falling,false);assert.equal(obs.presetCustomized,false);
+  // Inspect actual native inputs: range assignment can silently round a value
+  // and a number field can be out of bounds even when shared state is valid.
+  const spinEntry=page.locator('#spin-value');
+  await configure({spin:.5,charge:.5});await spinEntry.fill('.99');await spinEntry.press('Tab');
+  obs=await observe();assert.equal(obs.spin,Math.sqrt(.998**2-.5**2));
+  assert.equal(Number(await spinEntry.inputValue()),obs.spin);
+  // WebKit serializes a native range to 15 significant digits.
+  assert.equal(Number(await page.locator('#spin').inputValue()).toPrecision(15),obs.spin.toPrecision(15));
+  assert.equal(await spinEntry.evaluate(element=>element.validity.valid),true);
+  const clampedSpin=obs.spin;
+  await openGroup('camera-group');
+  const speedEntry=page.locator('#speed-value');
+  await speedEntry.fill('1.24');await speedEntry.press('Enter');
+  assert.equal((await observe()).speed,1.24);assert.equal(Number(await speedEntry.inputValue()),1.24);
+  assert.equal(Number(await page.locator('#speed').inputValue()),1.24);assert.equal(await speedEntry.evaluate(element=>element.validity.valid),true);
+  await configure({speed:1});await speedEntry.press('ArrowUp');await speedEntry.press('Tab');
+  assert.equal((await observe()).speed,1.1,'Exact entry lost the usual playback speed keyboard increment');
+  // A focused readout follows wheel zoom until actual typing starts. A draft
+  // survives another wheel gesture and commits through the normal blur event.
+  const zoomEntry=page.locator('#zoom-value');
+  await zoomEntry.focus();await page.mouse.move(100,180);await page.mouse.wheel(0,-150);
+  await page.waitForFunction(()=>observationTools.get_observation.execute({}).zoom>1.1);
+  const wheelZoom=(await observe()).zoom;
+  assert.equal(Number(await zoomEntry.inputValue()),wheelZoom);
+  await zoomEntry.press('Tab');assert.equal(Number(await zoomEntry.inputValue()),wheelZoom);
+  await zoomEntry.fill('1.75');await page.mouse.wheel(0,-150);
+  await page.waitForFunction(previous=>observationTools.get_observation.execute({}).zoom>previous,wheelZoom);
+  assert.equal(await zoomEntry.inputValue(),'1.75');await zoomEntry.press('Tab');assert.equal((await observe()).zoom,1.75);
+  report.ui.push({name:'exact spin constraint and playback speed; wheel zoom with a focused readout or draft',clampedSpin,wheelZoom});
+  await configure({speed:1});
   await configure({scene:'quasar',display:'intensity',exposure:1});assert.equal((await observe()).tilt,8);
   await openGroup('imaging-group');
   // Wait for the configured frame itself before comparing cache counters; the
@@ -157,6 +187,8 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
   const stage=await page.locator('#cosmos').boundingBox(),grab={x:stage.x+stage.width*.25,y:stage.y+stage.height*.5};
   await page.mouse.move(grab.x,grab.y);await page.mouse.down();await page.mouse.move(grab.x+40,grab.y+30,{steps:4});await page.mouse.up();
   obs=await observe();assert.equal(obs.controlsExpanded,true);assert.notEqual(obs.tilt,8);
+  await page.mouse.down();await page.mouse.move(grab.x+85,grab.y+50,{steps:3});await page.mouse.move(grab.x+40,grab.y+30,{steps:3});await page.mouse.up();
+  assert.equal((await observe()).controlsExpanded,true,'A returning drag was treated as a tap');
   await page.mouse.click(grab.x,grab.y);assert.equal((await observe()).controlsExpanded,false);
   await page.locator('.control-toggle').click();await page.locator('#reset').click();obs=await observe();assert.equal(obs.tilt,8);assert.equal(obs.scene,'quasar');
   report.ui.push({name:'drag keeps panel open, tap closes it, camera-only reset'});

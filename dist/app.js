@@ -21,6 +21,10 @@
   // Exact-entry number fields sit beside their sliders. Density keeps a named
   // tier readout instead, because its useful choices are coarse.
   const valueInputs=Object.fromEntries(["spin","charge","tilt","zoom","exposure","speed"].map(key=>[key,document.getElementById(`${key}-value`)]));
+  const entryDigits={spin:3,charge:2,tilt:0,zoom:2,exposure:2,speed:1};
+  const cameraMeta=document.getElementById("camera-meta");
+  let editingValue=null;
+  let adjusting=null;
   // The scene selector has its own ID; #scene is the existing canvas container.
   const choices=Object.fromEntries(["scene","band","display","observer","look"].map(key=>[key,document.getElementById(key==="scene"?"scene-choice":key)]));
   const shortcuts=document.getElementById("shortcuts");
@@ -203,6 +207,7 @@
     let flight=renderer.physical?astrophysics.camera(state,astrophysics.model(state)):navigation.view(state.viewZoom,state.reducedMotion);
     if(!state.paused&&!document.hidden&&ready){
       if(state.falling){
+        const previousZoom=state.zoom;
         const m=astrophysics.model(state),candidateRadius=astrophysics.advanceFall(state.flightRadius,m,state.tilt,elapsed*state.speed*8),candidateCamera=astrophysics.camera({...state,flightRadius:candidateRadius},m),candidateTime=astrophysics.observationTime(state,m,candidateCamera);
         if(movie&&candidateTime>availableTime+1e-6){
           const budget=Math.max(0,availableTime-astrophysics.observationStart(state,m)-state.time*8);let lo=astrophysics.minimumRadius(m,"infall"),hi=m.initialObserverDistance;
@@ -215,6 +220,7 @@
           state.flightRadius=candidateRadius;state.zoom=state.viewZoom=astrophysics.zoomForRadius(state.flightRadius,m);state.waitingForData=false;
           if(state.flightRadius<=astrophysics.minimumRadius(m,"infall")+1e-9){state.falling=false;state.paused=true;updateUI("旅程已跨越外视界；暂停在当前观察位置，Esc 返回。");}
         }
+        if(state.falling&&state.zoom!==previousZoom)updateZoomControls();
       } else {
         const m=astrophysics.model(state),nextTime=state.time+elapsed*state.speed,candidateTime=astrophysics.observationTime({...state,time:nextTime},m,flight);
         if(movie&&candidateTime>availableTime+1e-6){state.time=Math.max(state.time,(availableTime-astrophysics.observationStart(state,m)-flight.coordinateTime)/8);state.waitingForData=!terminalFallback;if(terminalFallback){state.falling=false;state.paused=true;updateUI(terminalMessage);}}
@@ -324,8 +330,36 @@
     const tier=value<=64000?"流畅":value<=160000?"均衡":value<=288000?"精细":"极致";
     return `${tier} · ${value.toLocaleString("zh-CN")}`;
   }
-  function formatEntry(key,model) {
-    return {spin:()=>model.spin.toFixed(3),charge:()=>(model.charge||0).toFixed(2),tilt:()=>String(state.tilt),zoom:()=>state.zoom.toFixed(2),exposure:()=>state.exposure.toFixed(2),speed:()=>state.speed.toFixed(1)}[key]();
+  function formatEntry(key,value) {
+    const fixed=value.toFixed(entryDigits[key]);
+    // Keep extra entered digits and the exact joint spin/charge boundary. The
+    // zoom derived from a journey radius is a live readout to two decimals.
+    if(Number(fixed)===value||(key==="zoom"&&Number.isFinite(state.flightRadius)))return fixed;
+    return String(value);
+  }
+  function syncRange(element,position,text) {
+    element.value=String(position);
+    // Native ranges snap assigned values to their step grid. An exact entry
+    // can lie between ticks, especially at a joint spin/charge limit.
+    if(element!==fields.zoom&&element!==fields.density&&element.step!=="any"&&Number(element.value)!==position){
+      element.step="any";
+      element.value=String(position);
+    }
+    const min=Number(element.min),span=Number(element.max)-min;
+    element.style.setProperty("--progress",`${span>0?(position-min)/span*100:0}%`);
+    if(element.getAttribute("aria-valuetext")!==text)element.setAttribute("aria-valuetext",text);
+  }
+  function syncEntry(box,text) {
+    if(editingValue===box)return;
+    if(box.value!==text)box.value=text;
+    if(box.validity.stepMismatch)box.step="any";
+  }
+  function updateZoomControls() {
+    const text=formatEntry("zoom",state.zoom);
+    syncRange(fields.zoom,zoomToPosition(state.zoom),`${text} ×`);
+    syncEntry(valueInputs.zoom,text);
+    const summary=`${state.falling?"旅程中":state.observer==="static"?"静止观察":"自由落体"} · ${state.tilt}° · ${state.zoom.toFixed(1)}×`;
+    if(cameraMeta.textContent!==summary)cameraMeta.textContent=summary;
   }
   function updateTimingReadout() {
     const metrics=renderer.metrics,source=metrics?.timingSource;
@@ -366,13 +400,8 @@
     const model=renderer.physical?astrophysics.model(state):physics.model(state);
     return {scene:state.scene,model:state.model,spin:model.spin,charge:model.charge||0,isco:model.isco,mass:model.mass,accretionRate:model.mdot,band:state.band,display:state.display,observer:state.observer,look:state.look,falling:state.falling,waitingForData:state.waitingForData,exposure:state.exposure,tilt:state.tilt,speed:state.speed,density:state.density,samples:{budget:state.density,actual:renderer.count(),passes:renderer.metrics?.progressiveSamples??1,targetPasses:renderer.metrics?.progressiveTarget??1,total:renderer.metrics?.progressiveRaySamples??renderer.count()},zoom:state.zoom,flight:renderer.physical?astrophysics.camera(state,model):navigation.view(state.viewZoom,state.reducedMotion),paused:state.paused,controlsExpanded:shell.open,presetCustomized:isPresetCustomized(model),computationalRadius:renderer.physical?model.computationalRadius:null,initialObserverDistance:renderer.physical?model.initialObserverDistance:null,latestSimulationTime:renderer.metrics?.latestSimulationTime??null,observationTime:renderer.metrics?.observationTime??null,solverStepRate:renderer.metrics?.solverStepRate??0,solverDiagnostics:renderer.metrics?.solverDiagnostics??null,historyMissing:Boolean(renderer.metrics?.historyMissing),timingSource:renderer.metrics?.timingSource||(renderer.physical?"pending":"canvas-projection"),render:renderer.metrics?{...renderer.metrics}:{mode:"canvas-projection"}};
   }
-  function updateUI(message) {
-    const model=renderer.physical?astrophysics.model(state):physics.model(state);
-    const recorded=renderer.physical&&model.recorded,volume=recorded&&model.flow==="grmhd3d";
-    const orbital=renderer.physical&&Boolean(model.orbit);
-    // Recorded data and the orbital trajectory both fix the metric.
-    const locked=recorded||orbital;
-    const deviations=presetDeviations(model),customized=deviations.length>0;
+  function updatePresetStatus(model) {
+    const volume=model.flow==="grmhd3d",deviations=presetDeviations(model),customized=deviations.length>0;
     const customizedLabel=document.querySelector("#preset-customized");
     customizedLabel.hidden=!customized;customizedLabel.textContent=customized?`已自定义：${deviations.join("、")}`:"已自定义";
     document.querySelector("#restore-preset").hidden=!customized&&!volume;
@@ -380,6 +409,16 @@
     document.querySelector("#preset-status").hidden=!customized&&!volume;
     // A referenced description is read even while hidden, so reference it only while it applies.
     choices.scene.setAttribute("aria-describedby",customized?"preset-customized preset-help":"preset-help");
+  }
+  function updateUI(message) {
+    const model=renderer.physical?astrophysics.model(state):physics.model(state);
+    const recorded=renderer.physical&&model.recorded,volume=recorded&&model.flow==="grmhd3d";
+    const orbital=renderer.physical&&Boolean(model.orbit);
+    // Recorded data and the orbital trajectory both fix the metric.
+    const locked=recorded||orbital;
+    // The header can grow by a full row on the first deviation. Keep its
+    // geometry until pointer release, including the native track-press input.
+    if(!adjusting)updatePresetStatus(model);
     let metricHelp="调整当前场景预设的物理参数。";
     if(volume)metricHelp="三维数据固定为史瓦西时空，a=0、Q=0；选择其它热盘预设可调整时空。";
     else if(recorded)metricHelp="模拟数据固定为克尔时空，a=0.9375、Q=0；请先选择热盘预设再调整时空。";
@@ -401,23 +440,24 @@
     const spinBound=Math.sqrt(Math.max(0,.998**2-(model.charge||0)**2));
     fields.spin.min=String(-spinBound);fields.spin.max=String(spinBound);
     fields.charge.max=String(Math.min(.95,Math.sqrt(Math.max(0,.998**2-model.spin**2))));
-    const values={spin:model.spin.toFixed(3),charge:(model.charge||0).toFixed(2),tilt:`${state.tilt}°`,speed:`${state.speed.toFixed(1)} ×`,density:densityLabel(state.density),zoom:`${state.zoom.toFixed(1)} ×`,exposure:`${state.exposure.toFixed(2)} ×`};
-    Object.entries(fields).forEach(([key,element])=>{
-      const value=key==="spin"?model.spin:key==="charge"?(model.charge||0):state[key];
-      const position=key==="zoom"?zoomToPosition(value):value;element.value=String(position);
-      const span=Number(element.max)-Number(element.min);
-      element.style.setProperty("--progress",`${span>0?(position-Number(element.min))/span*100:0}%`);
-      element.setAttribute("aria-valuetext",values[key]);
-    });
-    document.getElementById("density-value").textContent=values.density;
+    const densityText=densityLabel(state.density);
+    syncRange(fields.density,state.density,densityText);
+    document.getElementById("density-value").textContent=densityText;
+    updateZoomControls();
     // Native sliders expose the joint subextremal constraint before input.
     fields.spin.disabled=!spinActive||recorded;
     fields.charge.disabled=!chargeActive||recorded||!renderer.physical;
-    // Number fields mirror their sliders, but never overwrite one the person is typing in.
+    // Only uncommitted typing owns a number field. Focus alone still allows
+    // a wheel gesture, journey or external configuration to update the readout.
     for(const [key,box] of Object.entries(valueInputs)){
-      if(document.activeElement!==box)box.value=formatEntry(key,model);
+      if(key==="zoom")continue;
+      const value=key==="spin"?model.spin:key==="charge"?(model.charge||0):state[key];
+      const text=formatEntry(key,value);
+      const unit=key==="tilt"?"°":key==="speed"||key==="exposure"?" ×":"";
+      syncRange(fields[key],value,text+unit);
       box.disabled=fields[key].disabled;
       if(key==="spin"||key==="charge"){box.min=fields[key].min;box.max=fields[key].max;}
+      syncEntry(box,text);
     }
     Object.entries(choices).forEach(([key,element])=>element.value=state[key]);
     // The current hot-plasma solver is monochromatic at 230 GHz. Disabling
@@ -440,7 +480,6 @@
     const trim=value=>String(Number(value.toFixed(4)));
     document.querySelector("#physics-meta").textContent=[metricName,spinActive?`a ${trim(model.spin)}`:"",chargeActive?`Q ${trim(model.charge||0)}`:"",locked?"已锁定":""].filter(Boolean).join(" · ");
     document.querySelector("#imaging-meta").textContent=`${{visible:"可见光",xray:"X 射线",radio:"230 GHz",bolometric:"总辐射"}[state.band]} · ${{intensity:"强度",linear:"线偏振",circular:"圆偏振",accuracy:"精度诊断"}[state.display]} · ${state.exposure.toFixed(2)}×`;
-    document.querySelector("#camera-meta").textContent=`${state.falling?"旅程中":state.observer==="static"?"静止观察":"自由落体"} · ${state.tilt}° · ${state.zoom.toFixed(1)}×`;
     // Model notes show the paragraphs that describe the current scene; general notes always show.
     const sceneInfo=astrophysics.scenes[state.scene],notes=new Set(["all"]);
     if(sceneInfo.flow==="thermal")notes.add("thermal");
@@ -476,7 +515,7 @@
     const preset=astrophysics.scenes[sceneId];
     return {scene:sceneId,model:preset.model,spin:preset.spin,charge:preset.charge,band:preset.band,tilt:preset.tilt,observer:preset.observer||defaults.observer,look:defaults.look,zoom:defaults.zoom,yaw:defaults.yaw,falling:false,time:0};
   }
-  function applySettings(settings,message) {
+  function applySettings(settings,message,{resetCamera=false}={}) {
     // Check the entire update before changing state so failed agent input is atomic.
     const limits={spin:[-.998,.998],charge:[0,.95],tilt:[-89,89],speed:[.1,3],density:[Number(fields.density.min),Number(fields.density.max)],zoom:[navigation.limits.min,navigation.limits.max],exposure:[.05,5]};
     for(const [key,value] of Object.entries(settings)) {
@@ -517,11 +556,15 @@
       const selected={...next,viewZoom:next.zoom,flightRadius:null};
       if(astrophysics.observationTime(selected,candidate)>renderer.metrics.latestSimulationTime+1e-6)throw new Error("所选观察事件超出三维计算历史；请先重置三维场景。");
     }
-    const resuming=patch.falling===true&&!cameraChange&&Number.isFinite(state.flightRadius)&&Number.isFinite(state.flightLens);
-    if(cameraChange){state.falling=false;state.flightRadius=null;state.flightLens=null;}
+    const restartCamera=cameraChange||resetCamera||presetApplied;
+    const resuming=patch.falling===true&&!restartCamera&&Number.isFinite(state.flightRadius)&&Number.isFinite(state.flightLens);
+    if(restartCamera){state.falling=false;state.flightRadius=null;state.flightLens=null;}
     const becamePaused=!state.paused&&next.paused;
     Object.assign(state,patch);
-    if(presetApplied){state.viewZoom=state.zoom;state.waitingForData=false;driftAngle=state.drift=0;driftRate=0;markDriftInteraction();renderer.resetSimulation?.();}
+    // Yaw and accumulated drift both rotate the camera. Reset them together
+    // after validation, and snap the eased lens back to its initial framing.
+    if(presetApplied||resetCamera){state.viewZoom=state.zoom;driftAngle=state.drift=0;driftRate=0;markDriftInteraction();}
+    if(presetApplied){state.waitingForData=false;renderer.resetSimulation?.();}
     // Resuming keeps the lens that fixed the journey's field of view; animate has
     // replaced viewZoom with the journey's own zoom, so re-deriving the lens from
     // it would change the framing mid-fall.
@@ -533,10 +576,29 @@
   // On phones the sheet steps aside while a slider is dragged: everything but
   // the active row turns invisible so the image stays in view. A tap without
   // movement never triggers it, so a plain click does not flash the panel.
-  let adjusting=null;
-  const endAdjusting=()=>{if(!adjusting)return;adjusting.row.classList.remove("is-adjusting");panel.classList.remove("adjusting");adjusting=null;};
+  const endAdjusting=()=>{
+    if(!adjusting)return;
+    adjusting.row.classList.remove("is-adjusting");panel.classList.remove("adjusting");adjusting=null;
+    updatePresetStatus(renderer.physical?astrophysics.model(state):physics.model(state));
+  };
   Object.entries(fields).forEach(([key,element])=>{
-    element.addEventListener("input",()=>{try{applySettings({[key]:key==="zoom"?positionToZoom(Number(element.value)):Number(element.value)});}catch(error){updateUI(error.message);}});
+    const step=element.step;
+    // Off-grid values are valid exact entries. Native stepping still uses
+    // the original increment for each control (zoom has two different scales).
+    for(const control of [element,valueInputs[key]].filter(Boolean)){
+      const increment=control.step;
+      const stepKeys=control===element?["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","PageUp","PageDown","Home","End"]:["ArrowUp","ArrowDown"];
+      control.addEventListener("keydown",event=>{
+        if(control.step===increment||!stepKeys.includes(event.key))return;
+        control.step=increment;
+        // At an endpoint the native key action may emit no input event.
+        requestAnimationFrame(()=>updateUI());
+      });
+    }
+    element.addEventListener("input",()=>{
+      if(element.step!==step)element.step=step;
+      try{applySettings({[key]:key==="zoom"?positionToZoom(Number(element.value)):Number(element.value)});}catch(error){updateUI(error.message);}
+    });
     element.addEventListener("pointerdown",event=>{
       if(event.button!==0)return;if(key!=="exposure")rangePointers.add(event.pointerId);
       const row=element.closest?.(".parameter");
@@ -556,15 +618,20 @@
   document.addEventListener("pointerup",finishRange);document.addEventListener("pointercancel",finishRange);
   // Exact entry commits on Enter or blur. Out-of-range input is clamped to the
   // slider's current bounds, which already include the joint spin/charge limit.
-  Object.entries(valueInputs).forEach(([key,box])=>box.addEventListener("change",()=>{
-    const raw=Number(box.value);
-    if(box.value.trim()===""||!Number.isFinite(raw)){updateUI("请输入有效数值。");box.value=formatEntry(key,renderer.physical?astrophysics.model(state):physics.model(state));return;}
-    const [min,max]=key==="zoom"?[navigation.limits.min,navigation.limits.max]:[Number(fields[key].min),Number(fields[key].max)];
-    const value=Math.min(max,Math.max(min,raw));
-    try{applySettings({[key]:value},value===raw?undefined:`已限制在 ${Number(min.toFixed(3))} 至 ${Number(max.toFixed(3))} 之间。`);}
-    catch(error){updateUI(error.message);}
-    box.value=formatEntry(key,renderer.physical?astrophysics.model(state):physics.model(state));
-  }));
+  Object.entries(valueInputs).forEach(([key,box])=>{
+    box.addEventListener("input",()=>{editingValue=box;});
+    box.addEventListener("change",()=>{
+      editingValue=null;
+      const raw=Number(box.value);
+      if(box.value.trim()===""||!Number.isFinite(raw)){updateUI("请输入有效数值。");return;}
+      const [min,max]=key==="zoom"?[navigation.limits.min,navigation.limits.max]:[Number(fields[key].min),Number(fields[key].max)];
+      const value=Math.min(max,Math.max(min,raw));
+      try{applySettings({[key]:value},value===raw?undefined:`已限制为 ${value}。`);}
+      catch(error){updateUI(error.message);}
+    });
+    // A reverted draft can blur without a native change event.
+    box.addEventListener("blur",()=>{if(editingValue===box){editingValue=null;updateUI();}});
+  });
   Object.keys(fields).forEach(key=>{
     const label=document.getElementById(`${key}-label`);
     label.addEventListener("dblclick",event=>{
@@ -595,7 +662,7 @@
   // display and playback intent stay as chosen; "恢复预设" restores physics.
   document.querySelector("#reset").addEventListener("click",()=>{
     gestures.cancel();const preset=astrophysics.scenes[state.scene];
-    try{applySettings({tilt:preset.tilt,zoom:defaults.zoom,yaw:defaults.yaw,observer:preset.observer||defaults.observer,look:defaults.look,falling:false},"视角已复位到当前场景的初始镜头。");}
+    try{applySettings({tilt:preset.tilt,zoom:defaults.zoom,yaw:defaults.yaw,observer:preset.observer||defaults.observer,look:defaults.look,falling:false},"视角已复位到当前场景的初始镜头。",{resetCamera:true});}
     catch(error){updateUI(error.message);}
   });
 
@@ -640,7 +707,11 @@
   let outsidePress=null;
   document.addEventListener("pointerdown",event=>{
     const outside=shell.open&&!shell.contains(event.target)&&!shortcuts.contains(event.target);
-    outsidePress=outside&&event.isPrimary!==false?{id:event.pointerId,x:event.clientX,y:event.clientY}:null;
+    outsidePress=outside&&event.button===0&&event.isPrimary!==false?{id:event.pointerId,x:event.clientX,y:event.clientY}:null;
+  });
+  // Returning to the origin cannot turn a completed drag back into a tap.
+  document.addEventListener("pointermove",event=>{
+    if(outsidePress?.id===event.pointerId&&Math.hypot(event.clientX-outsidePress.x,event.clientY-outsidePress.y)>6)outsidePress=null;
   });
   document.addEventListener("pointerup",event=>{
     const press=outsidePress;outsidePress=null;
