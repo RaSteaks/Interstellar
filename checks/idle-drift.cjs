@@ -61,7 +61,7 @@ function fixture(reduced=false){
   }
  }
  function preference(matches){media.matches=matches;media.fire('change',{matches});}
- return {advance,preference,state:()=>state,metrics:rendererMetrics,surface:node('cosmos'),shell:node('control-shell'),document,window,node,models,refinements:()=>refinements,configure:settings=>registry.get('configure_observation').execute(settings),observe:()=>registry.get('get_observation').execute({})};
+ return {advance,preference,state:()=>state,scenes:context.BlackHoleAstrophysics.scenes,metrics:rendererMetrics,surface:node('cosmos'),shell:node('control-shell'),document,window,node,models,refinements:()=>refinements,configure:settings=>registry.get('configure_observation').execute(settings),observe:()=>registry.get('get_observation').execute({})};
 }
 
 const baseline=fixture(),initialView=baseline.observe().flight;
@@ -128,10 +128,18 @@ const panelAngle=panel.state().drift;panel.advance(12);near(panel.state().drift,
 panel.shell.open=false;panel.shell.fire('toggle');panel.advance(5);near(panel.state().drift,panelAngle);
 panel.advance(5);assert.ok(panel.state().drift>panelAngle);
 
-// Exercise the same state owner used by native controls and the configuration
-// interface: startup/reset restore 8°; preset provenance follows effective physics, not lens/display edits.
-const presets=fixture();
-assert.equal(presets.observe().tilt,8);assert.equal(presets.observe().presetCustomized,false);
+// The WebGL startup view must also be reachable via the preset selector.
+// The extended quasar keeps its own 8° elevation and accreting disc.
+const presets=fixture(),startup=presets.observe();
+assert.equal(startup.scene,'afterglow');assert.equal(startup.presetCustomized,false);
+assert.equal(startup.tilt,presets.scenes.afterglow.tilt);assert.equal(startup.observer,'infall');
+assert.equal(startup.spin,.6);assert.equal(startup.band,'visible');
+assert.equal(startup.mass,1e8);assert.equal(startup.accretionRate,0);
+presets.configure({scene:'quasar'});
+assert.equal(presets.observe().tilt,8);assert.equal(presets.observe().accretionRate,.015);
+presets.node('scene-choice').value='afterglow';presets.node('scene-choice').fire('change');
+assert.deepEqual(presets.observe().flight,startup.flight);
+assert.equal(presets.observe().scene,'afterglow');assert.equal(presets.observe().presetCustomized,false);
 presets.configure({scene:'isolated',spin:.8,charge:.4});assert.equal(presets.observe().presetCustomized,false); // the metric suppresses both dormant values
 presets.configure({scene:'charged'});assert.equal(presets.observe().presetCustomized,false);
 presets.configure({model:'schwarzschild'});assert.equal(presets.observe().scene,'charged');assert.equal(presets.observe().spin,0);assert.equal(presets.observe().charge,0);assert.equal(presets.observe().presetCustomized,true);

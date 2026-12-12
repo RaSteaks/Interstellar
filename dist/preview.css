@@ -6,7 +6,7 @@
   align-items: end;
   min-height: 100svh;
   isolation: isolate;
-  background: var(--bg);
+  background: #000;
 }
 
 .preview-image {
@@ -58,6 +58,18 @@
   margin-top: 16px;
   color: var(--muted);
   font-size: 14px;
+}
+
+/* Keep the lower lensed image clear of the caption on portrait embeds. */
+@media (max-aspect-ratio: 1/1) {
+  .preview { grid-template-rows: 1fr auto; }
+  .preview-image { grid-row: 1 / 2; max-height: 112vw; margin-block: auto; }
+  .preview-caption { grid-row: 2; }
+}
+
+/* A short landscape caption can overlap the bright arc at its inner edge. */
+@media (aspect-ratio > 1/1) and (max-width: 960px) {
+  .preview-caption { background: linear-gradient(transparent, #000c 48%, #000); }
 }
 
 @media (max-width: 600px) {

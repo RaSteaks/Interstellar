@@ -15,7 +15,9 @@
   }
   // These are illustrative physical configurations, not fits to measured spins.
   const scenes=Object.freeze({
-    // Re-selecting the initial scene restores the same 8° disk elevation as startup.
+    // A residual, externally heated annulus. Its source function does not
+    // draw power from a steady inflow (James et al. 2015, section 4).
+    afterglow:{name:"余辉 · 低温薄盘",mass:1e8,mdot:0,spin:.6,charge:0,model:"kerr",band:"visible",flow:"thermal",tilt:4,startRadius:80,diskOuterRadius:20,viewScale:1.6,diskTemperature:4500,diskStructure:true,starScale:.19,displayGain:1.25},
     quasar:{name:"类星体 · 光学热盘",mass:5e8,mdot:.015,spin:.65,charge:0,model:"kerr",band:"visible",flow:"thermal",tilt:8},
     // A near-critical massive-particle capture, computed locally. This is an
     // illustrative thin disk, not a reconstruction of the Galactic Center.
@@ -35,9 +37,8 @@
     const scene=scenes[state.scene]||scenes.quasar;
     const kind=state.model||scene.model,a=["kerr","kerr-newman"].includes(kind)?state.spin??scene.spin:0;
     const q=["reissner","kerr-newman"].includes(kind)?state.charge??scene.charge:0;
-    // Ordinary thermal scenes use the converged numerical domain. The orbital
-    // scene instead prescribes a finite physical disk, so its 80 rg observer
-    // starts outside the source rather than inside an extended glowing disk.
+    // A prescribed outer edge is a physical boundary. Ordinary accreting
+    // disks instead extend to the converged numerical domain.
     const outer=scene.flow==="thermal"?(scene.diskOuterRadius??R.clamp(computationalRadius,domain.initialRadius,domain.maximumRadius)):(scene.outerRadius??40);
     return cached("models",[state.scene,kind,a,q,outer].join(":"),()=>{
       const h=R.horizon(a,q),rg=C.G*scene.mass*C.solarMass/C.c**2,initialObserverDistance=scene.startRadius??(scene.flow==="thermal"?domain.observerDistance:80);
@@ -87,8 +88,29 @@
     return {rho,height,gas:rho*gas,radiation:rad,tc};
   }
   function entropy(state){return C.k/(.5*C.proton)*(1.5*Math.log(state.tc)-Math.log(state.rho))+16*C.sigma*state.tc**3/(3*C.c*state.rho);}
+  function residualDisk(m,count){
+    const data=new Float32Array(count*4),inner=m.isco;
+    let peakTemperature=0;
+    const ramp=x=>{const s=R.clamp(x,0,1);return s*s*(3-2*s);};
+    // A prescribed Gaussian atmosphere with a marginally opaque mid-disc.
+    // Express grey extinction as an equivalent Thomson density for the
+    // transfer kernel, not an ionisation calculation at this temperature.
+    for(let i=0;i<count;i++){
+      const r=inner*(m.outer/inner)**(i/(count-1)),x=(r-inner)/(m.outer-inner);
+      const height=.005*r,edge=ramp(x/.12)*ramp((1-x)/.42);
+      const tau=1.25*edge*Math.exp(-1.4*x);
+      const density=tau/(Math.sqrt(2*Math.PI)*height*m.rg*C.thomson)/1e6;
+      // Prescribe a softened inverse-square heating flux, so T^4 falls
+      // gradually on the inner orbits before the cooler rim becomes thin.
+      const temperature=m.diskTemperature/(1+(r/(.55*m.outer))**2)**.25;
+      peakTemperature=Math.max(peakTemperature,temperature);
+      data.set([temperature,height,density,0],i*4);
+    }
+    return {data,inner,outer:m.outer,count,peakTemperature,constants:R.inflowConstants(m.spin,m.charge,0)};
+  }
   function diskProfile(m,count=domain.radialSamples) {
-    return cached("profiles",[m.spin,m.charge,m.rg,m.outer,m.massRate,count].join(":"),()=>{
+    return cached("profiles",[m.spin,m.charge,m.rg,m.outer,m.massRate,m.diskTemperature,count].join(":"),()=>{
+    if(m.diskTemperature)return residualDisk(m,count);
     const {spin:a,charge:q,rg,isco:ri,outer,massRate}=m,items=fluxFactors(a,q,outer,Math.max(domain.radialSamples,count));
     const fluxAt=r=>{const t=radialCoordinate(r,ri,outer,items.length),i=Math.floor(t),f=t-i;return items[i].f*(1-f)+items[Math.min(i+1,items.length-1)].f*f;};
     const physicalFlux=r=>massRate*C.c**2/rg**2*fluxAt(r);

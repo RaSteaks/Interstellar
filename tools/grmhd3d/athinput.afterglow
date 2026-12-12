@@ -1,0 +1,62 @@
+<comment>
+problem = Local isothermal MRI for the optical residual disk
+reference = Hawley, Gammie & Balbus (1995), ApJ 440, 742
+configure = -b --prob=hgb --eos=isothermal --flux=hlld
+
+<job>
+problem_id = afterglow
+
+<output1>
+file_type = hst
+dt = 100
+
+<output2>
+file_type = vtk
+variable = prim
+dt = 400
+
+<time>
+cfl_number = 0.3
+nlim = -1
+tlim = 48000
+integrator = vl2
+xorder = 2
+ncycle_out = 100
+
+<mesh>
+nx1 = 48
+x1min = -1
+x1max = 1
+ix1_bc = shear_periodic
+ox1_bc = shear_periodic
+nx2 = 96
+x2min = -2
+x2max = 2
+ix2_bc = periodic
+ox2_bc = periodic
+nx3 = 24
+x3min = -0.5
+x3max = 0.5
+ix3_bc = periodic
+ox3_bc = periodic
+num_threads = 8
+
+<meshblock>
+nx1 = 24
+nx2 = 24
+nx3 = 24
+
+<hydro>
+iso_sound_speed = 0.001
+
+<orbital_advection>
+OAorder = 2
+qshear = 1.5
+Omega0 = 0.001
+
+<problem>
+d0 = 1
+amp = 0.025
+ipert = 1
+beta = 400
+ifield = 2

@@ -13,15 +13,16 @@
   const navigation = globalThis.BlackHoleNavigation;
   const flightStatus = document.querySelector("#flight-status");
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  // Startup and reset use an 8° disk elevation; named view presets stay independent.
-  // Sampling changes resolution, never gas mass or optical depth.
-  const defaults={scene:"quasar",model:"kerr",spin:.65,charge:0,band:"visible",display:"intensity",observer:"infall",look:"flight",exposure:1,tilt:8,speed:1,density:128000,zoom:1,yaw:0,falling:false};
-  const state={...defaults,paused:reducedMotion.matches,time:0,viewZoom:defaults.zoom,reducedMotion:reducedMotion.matches,drift:0,flightRadius:null,flightLens:null,waitingForData:false,nativeObservationStart:null};
+  // First load and selecting the same scene use one camera and source model.
+  const defaults={display:"intensity",galaxy:true,observer:"infall",look:"flight",exposure:1,speed:1,density:128000,zoom:1,yaw:0};
+  const state={...defaults,...presetSettings("afterglow"),paused:reducedMotion.matches,viewZoom:defaults.zoom,reducedMotion:reducedMotion.matches,drift:0,flightRadius:null,flightLens:null,waitingForData:false,nativeObservationStart:null};
   const fields=Object.fromEntries(["spin","charge","tilt","speed","density","zoom","exposure"].map(key=>[key,document.getElementById(key)]));
   // Exact-entry number fields sit beside their sliders. Density keeps a named
   // tier readout instead, because its useful choices are coarse.
   const valueInputs=Object.fromEntries(["spin","charge","tilt","zoom","exposure","speed"].map(key=>[key,document.getElementById(`${key}-value`)]));
   const entryDigits={spin:3,charge:2,tilt:0,zoom:2,exposure:2,speed:1};
+  const galaxy=document.getElementById("galaxy");
+  const modelMeta=document.getElementById("model-meta");
   const cameraMeta=document.getElementById("camera-meta");
   let editingValue=null;
   let adjusting=null;
@@ -60,28 +61,90 @@
     particles[i + 3] = random();
   }
 
-  // Fixed sky directions shared by every frame; the compatibility view basis follows yaw and tilt.
-  const sky = (() => {
-    const generator = randomGenerator(90417), stars = [], blobs = [];
-    const normal = [0.88, 0.34, 0.33], normalLength = Math.hypot(...normal), n = normal.map(v => v / normalLength);
-    let u = [-n[1], n[0], 0];
-    const uLength = Math.hypot(...u); u = u.map(v => v / uLength);
-    const v = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]];
-    const bandDirection = spread => {
-      const t = generator() * 6.28318, off = (generator() * 2 - 1) * generator() * spread;
-      const raw = [Math.cos(t) * u[0] + Math.sin(t) * v[0] + off * n[0], Math.cos(t) * u[1] + Math.sin(t) * v[1] + off * n[1], Math.cos(t) * u[2] + Math.sin(t) * v[2] + off * n[2]];
-      const length = Math.hypot(...raw);
-      return {x: raw[0] / length, y: raw[1] / length, z: raw[2] / length};
-    };
-    for (let i = 0; i < 760; i++) {
-      const z = generator() * 2 - 1, phi = generator() * 6.28318, s = Math.sqrt(1 - z * z);
-      stars.push({x: s * Math.cos(phi), y: s * Math.sin(phi), z, r: .35 + generator() ** 3 * 1.15, b: .2 + generator() * .8, warm: generator()});
+  // Only the particle fallback needs a CPU sky. It shares the galactic
+  // orientation with the physical renderer, but applies no light deflection.
+  function createCanvasSky(context) {
+    const random=randomGenerator(90417),stars=[];
+    const normal=[.72,.18,.67],length=Math.hypot(...normal),n=normal.map(x=>x/length);
+    const xy=Math.hypot(n[0],n[1]),u=[-n[1]/xy,n[0]/xy,0],v=[-n[2]*u[1],n[2]*u[0],xy];
+    // Periodic longitude keeps the same dust lanes across a full turn.
+    const field=Float32Array.from({length:128*128},random);
+    function noise(x,y){
+      const i=Math.floor(x),j=Math.floor(y),a=i&127,b=(i+1)&127,c=(j&127)*128,d=((j+1)&127)*128;
+      const fx=x-i,fy=y-j;
+      return (field[c+a]*(1-fx)+field[c+b]*fx)*(1-fy)+(field[d+a]*(1-fx)+field[d+b]*fx)*fy;
     }
-    // Milky-Way dust: dense faint stars concentrated along the tilted great circle.
-    for (let i = 0; i < 720; i++) stars.push({...bandDirection(.32), r: .3 + generator() * .5, b: .06 + generator() * .22, warm: generator()});
-    for (let i = 0; i < 26; i++) blobs.push({...bandDirection(.22), radius: .1 + generator() * .12, alpha: .014 + generator() * .03, blue: generator() < .7});
-    return {stars, blobs};
-  })();
+    function transmission(lon,lat){
+      const knots=noise(lon*4,lat*115+47);
+      const lane=lat+.06*(noise(lon,lat*20)-.5)+.018*(knots-.5);
+      return 1-(.58+.39*knots)*Math.exp(-lane*lane*2300);
+    }
+    // Draw nearby stars across the sphere and a fainter population behind
+    // the dust. Uniform sin(latitude) samples equal solid angles.
+    for(let i=0;i<15500;i++){
+      const foreground=i<2600;
+      // Concentrate a second, fainter population around the galactic core.
+      const faint=i>=10000;
+      const lon=faint?128+(random()+random()-1)*25:random()*128;
+      const spread=faint ? .1 : .22;
+      const lat=(2*random()-1)*(foreground?1:spread*random());
+      const angle=lon*Math.PI/64,cosLat=Math.sqrt(1-lat*lat);
+      const a=Math.cos(angle)*cosLat,b=Math.sin(angle)*cosLat;
+      const power=random()**4,alpha=foreground ? .3+.65*power : (.13+.42*power)*transmission(lon,lat);
+      const rgb=random()<.4?"255,224,189":"198,218,255";
+      stars.push({x:a*u[0]+b*v[0]+lat*n[0],y:a*u[1]+b*v[1]+lat*n[1],z:b*v[2]+lat*n[2],
+        radius:foreground ? .46+.85*power : .31+.42*power,color:`rgba(${rgb},${faint ? .7*alpha : alpha})`});
+    }
+    const layer=document.createElement("canvas"),sky=layer.getContext("2d");
+    let image,lastYaw,lastTilt,lastFocal;
+    return (yaw,tilt,focal)=>{
+      const w=size.width,h=size.height,cx=w/2,cy=h/2;
+      const c=Math.cos(yaw),s=Math.sin(yaw),ct=Math.cos(tilt),st=Math.sin(tilt);
+      // The diffuse band needs only a small directional map. Keep it across
+      // playback frames until drift moves it by a fraction of a texel.
+      const ratio=Math.min(1,(state.interacting?240:448)/Math.max(w,h));
+      const width=Math.max(1,Math.round(w*ratio)),height=Math.max(1,Math.round(h*ratio));
+      if(!image||width!==layer.width||height!==layer.height){
+        layer.width=width;layer.height=height;image=sky.createImageData(width,height);
+        lastFocal=null;
+      }
+      if(lastFocal!==focal||lastTilt!==tilt||Math.abs(lastYaw-yaw)*focal*ratio>.35){
+        const pixels=image.data;
+        for(let row=0;row<height;row++){
+          const up=(cy-(row+.5)*h/height)/focal,forward=ct+up*st,z=up*ct-st;
+          for(let col=0;col<width;col++){
+            const right=((col+.5)*w/width-cx)/focal,x=right*c-forward*s,y=right*s+forward*c;
+            const norm=1/Math.sqrt(1+up*up+right*right),lat=(x*n[0]+y*n[1]+z*n[2])*norm;
+            // Outside this latitude the band contributes less than half an
+            // 8-bit code step even at peak brightness.
+            const k=4*(row*width+col);
+            if(Math.abs(lat)>.25){
+              pixels[k]=8;pixels[k+1]=9;pixels[k+2]=13;pixels[k+3]=255;
+              continue;
+            }
+            const lon=Math.atan2(x*v[0]+y*v[1]+z*v[2],x*u[0]+y*u[1])*64/Math.PI;
+            const core=Math.max(0,(-.35*x+.92*y+.15*z)*norm)**12;
+            const clouds=.55*noise(lon,lat*32+13)+.3*noise(lon*4,lat*90)+.15*noise(lon*16,lat*280);
+            const light=Math.exp(-lat*lat*92)*(.22+3*clouds*clouds)*transmission(lon,lat);
+            pixels[k]=8+light*(14+30*core);pixels[k+1]=9+light*(20+14*core);
+            pixels[k+2]=13+light*(34-6*core);pixels[k+3]=255;
+          }
+        }
+        sky.putImageData(image,0,0);lastYaw=yaw;lastTilt=tilt;lastFocal=focal;
+      }
+      context.drawImage(layer,0,0,w,h);
+      context.globalCompositeOperation="lighter";
+      for(const star of stars){
+        const rx=star.x*c+star.y*s,ry=star.y*c-star.x*s,depth=ry*ct-star.z*st;
+        if(depth<=0)continue;
+        const px=cx+rx/depth*focal,py=cy-(ry*st+star.z*ct)/depth*focal,r=star.radius*size.dpr;
+        if(px<-r||px>w+r||py<-r||py>h+r)continue;
+        context.fillStyle=star.color;
+        context.beginPath();context.arc(px,py,r,0,Math.PI*2);context.fill();
+      }
+      context.globalCompositeOperation="source-over";
+    };
+  }
 
   // The physical path integrates evolving fluid emission along the entire ray.
   function createWebGLRenderer() {
@@ -95,6 +158,7 @@
   function createCanvasRenderer() {
     const replacement=canvas.cloneNode(false);replacement.setAttribute("aria-label","兼容黑洞粒子投影，不含引力透镜或视界内计算；拖动调视角、滚轮缩放、空格暂停。");canvas.replaceWith(replacement);
     const context=replacement.getContext("2d");if(!context)throw new Error("Canvas unavailable");
+    const drawSky=createCanvasSky(context);
     let profile=null;
     return {
       kind:"canvas",canvas:replacement,count:()=>Math.min(state.density,5000),
@@ -102,36 +166,16 @@
         const {width:w,height:h,scale,dpr}=size,model=physics.model(state);
         const cx=w*.5,cy=h*.5,shadowX=cx+model.offset*scale;
         if(!profile||profile.spin!==model.spin)profile={...physics.emissionProfile(model.spin,model.outer),plunge:physics.plungeProfile(model.spin)};
-        context.fillStyle="#08090d";context.fillRect(0,0,w,h);
-        // Sky first: stars and the Milky-Way band sit behind halo, shadow and disk.
         const flight=navigation.view(state.viewZoom,state.reducedMotion),viewYaw=state.yaw+flight.orbit+state.drift;
-        const tiltAngle=state.tilt*Math.PI/180,cosYaw=Math.cos(-viewYaw),sinYaw=Math.sin(-viewYaw);
-        const forwardY=Math.cos(tiltAngle),forwardZ=-Math.sin(tiltAngle),upY=Math.sin(tiltAngle),upZ=Math.cos(tiltAngle);
-        const focal=flight.distance*scale;
-        context.globalCompositeOperation="lighter";
-        for(const blob of sky.blobs) {
-          const rx=blob.x*cosYaw-blob.y*sinYaw,ry=blob.x*sinYaw+blob.y*cosYaw,depth=ry*forwardY+blob.z*forwardZ;
-          if(depth<.3)continue;
-          const px=cx+rx/depth*focal,py=cy-(ry*upY+blob.z*upZ)/depth*focal,radius=blob.radius*focal,rgb=blob.blue?"96,132,200":"190,140,100";
-          const glow=context.createRadialGradient(px,py,0,px,py,radius);
-          // Keep continuous band glow faint in compatibility mode; stars retain their contrast.
-          glow.addColorStop(0,`rgba(${rgb},${blob.alpha*.08})`);glow.addColorStop(1,`rgba(${rgb},0)`);
-          context.fillStyle=glow;context.fillRect(px-radius,py-radius,radius*2,radius*2);
-        }
-        for(const star of sky.stars) {
-          const rx=star.x*cosYaw-star.y*sinYaw,ry=star.x*sinYaw+star.y*cosYaw,depth=ry*forwardY+star.z*forwardZ;
-          if(depth<.3)continue;
-          context.fillStyle=star.warm>.6?`rgba(255,240,220,${star.b})`:`rgba(208,222,255,${star.b})`;
-          context.beginPath();context.arc(cx+rx/depth*focal,cy-(ry*upY+star.z*upZ)/depth*focal,star.r*dpr,0,Math.PI*2);context.fill();
-        }
-        context.globalCompositeOperation="source-over";
+        const tilt=state.tilt*Math.PI/180,inclination=Math.sin(tilt);
+        if(state.galaxy)drawSky(viewYaw,tilt,flight.distance*scale);
+        else {context.fillStyle="#08090d";context.fillRect(0,0,w,h);}
         const rgb="239,174,103";
         const halo=context.createRadialGradient(shadowX,cy,model.shadow*scale*.98,shadowX,cy,model.shadow*scale*1.25);
         halo.addColorStop(0,`rgba(${rgb},0)`);halo.addColorStop(.08,`rgba(${rgb},.4)`);halo.addColorStop(1,`rgba(${rgb},0)`);
         context.fillStyle=halo;context.fillRect(0,0,w,h);
         context.fillStyle="#030405";context.beginPath();context.ellipse(shadowX,cy,model.shadow*scale*(1-.045*model.spin),model.shadow*scale,0,0,Math.PI*2);context.fill();
         context.globalCompositeOperation="lighter";
-        const tilt=state.tilt*Math.PI/180,inclination=Math.sin(tilt);
         for(let i=0;i<this.count();i++) {
           const n=i*4,orbit=physics.particleOrbit(particles.subarray(n,n+4),i,state.time,profile,profile.plunge),r=orbit.r,a=orbit.phi-viewYaw;
           // Share the actual inward trajectories with WebGL. Only projection and
@@ -272,6 +316,7 @@
     if((moving||!state.paused)&&!document.hidden&&!contextLost&&!frame)frame=requestAnimationFrame(animate);
   }
   function observationMessage(model,flight) {
+    if(model.diskTemperature&&renderer.metrics?.turbulenceStatus==="error")return "湍流数据未能加载，当前显示平滑薄盘。刷新可重试。";
     if(model.recorded){
       const metrics=renderer.metrics,dataLabel=model.flow==="grmhd3d"?"三维 GRMHD":"热流";
       if(metrics.dataStatus==="error")return metrics.dataError||`${dataLabel}历史未能载入 · 展开控制选择热盘或刷新重试`;
@@ -303,7 +348,8 @@
   if(renderer.kind==="canvas") {
     defaults.density=5000;state.density=5000;fields.density.min="1000";fields.density.max="5000";fields.density.step="500";
     Object.values(choices).forEach(element=>element.disabled=true);fields.charge.disabled=true;fields.exposure.disabled=true;
-    defaults.observer="static";state.observer="static";document.querySelector('label[for="density"]').textContent="粒子数量";
+    // The particle projection cannot model a lensed residual disc.
+    defaults.observer="static";Object.assign(state,presetSettings("quasar"));document.querySelector('label[for="density"]').textContent="粒子数量";
     document.querySelectorAll('[data-model="reissner"],[data-model="kerr-newman"]').forEach(button=>button.disabled=true);
     status.textContent="兼容粒子投影；热流、偏振和视界内观察需要 WebGL2。";
   }
@@ -376,6 +422,12 @@
     document.querySelector("#particle-count").textContent=`${renderer.count().toLocaleString("zh-CN")} ${renderer.physical?"光线":"PT"}${progress}`;
   }
   function updateSolverReadout(recorded,metrics={}) {
+    // This is a local simulation projected onto the optical disk, independent
+    // of the global radio simulation and its solver diagnostics.
+    if(state.scene==="afterglow"){
+      const label={ready:"三维磁流体湍流",error:"平滑薄盘"}[metrics.turbulenceStatus]||"正在载入湍流";
+      if(modelMeta.textContent!==label)modelMeta.textContent=label;
+    }else if(modelMeta.textContent!=="当前场景说明")modelMeta.textContent="当前场景说明";
     // The solver disclosure exists only for data-driven scenes; its summary carries the live status.
     const readout=document.querySelector("#solver-readout");readout.hidden=!recorded;document.querySelector("#solver-group").hidden=!recorded;if(!recorded)return;
     const stateLabel={loading:"初始化",ready:"持续求解",computing:"计算中",backpressure:"等待缓存消费",paused:"求解暂停",unavailable:"有限片段回退",failed:"求解失败","finite-3d":"全局三维 GRMHD 历史"}[metrics.continuationStatus]||"持续求解准备中";
@@ -398,7 +450,7 @@
   }
   function snapshot() {
     const model=renderer.physical?astrophysics.model(state):physics.model(state);
-    return {scene:state.scene,model:state.model,spin:model.spin,charge:model.charge||0,isco:model.isco,mass:model.mass,accretionRate:model.mdot,band:state.band,display:state.display,observer:state.observer,look:state.look,falling:state.falling,waitingForData:state.waitingForData,exposure:state.exposure,tilt:state.tilt,speed:state.speed,density:state.density,samples:{budget:state.density,actual:renderer.count(),passes:renderer.metrics?.progressiveSamples??1,targetPasses:renderer.metrics?.progressiveTarget??1,total:renderer.metrics?.progressiveRaySamples??renderer.count()},zoom:state.zoom,flight:renderer.physical?astrophysics.camera(state,model):navigation.view(state.viewZoom,state.reducedMotion),paused:state.paused,controlsExpanded:shell.open,presetCustomized:isPresetCustomized(model),computationalRadius:renderer.physical?model.computationalRadius:null,initialObserverDistance:renderer.physical?model.initialObserverDistance:null,latestSimulationTime:renderer.metrics?.latestSimulationTime??null,observationTime:renderer.metrics?.observationTime??null,solverStepRate:renderer.metrics?.solverStepRate??0,solverDiagnostics:renderer.metrics?.solverDiagnostics??null,historyMissing:Boolean(renderer.metrics?.historyMissing),timingSource:renderer.metrics?.timingSource||(renderer.physical?"pending":"canvas-projection"),render:renderer.metrics?{...renderer.metrics}:{mode:"canvas-projection"}};
+    return {scene:state.scene,model:state.model,spin:model.spin,charge:model.charge||0,isco:model.isco,mass:model.mass,accretionRate:model.mdot,band:state.band,display:state.display,galaxy:state.galaxy,observer:state.observer,look:state.look,falling:state.falling,waitingForData:state.waitingForData,exposure:state.exposure,tilt:state.tilt,speed:state.speed,density:state.density,samples:{budget:state.density,actual:renderer.count(),passes:renderer.metrics?.progressiveSamples??1,targetPasses:renderer.metrics?.progressiveTarget??1,total:renderer.metrics?.progressiveRaySamples??renderer.count()},zoom:state.zoom,flight:renderer.physical?astrophysics.camera(state,model):navigation.view(state.viewZoom,state.reducedMotion),paused:state.paused,controlsExpanded:shell.open,presetCustomized:isPresetCustomized(model),computationalRadius:renderer.physical?model.computationalRadius:null,initialObserverDistance:renderer.physical?model.initialObserverDistance:null,latestSimulationTime:renderer.metrics?.latestSimulationTime??null,observationTime:renderer.metrics?.observationTime??null,solverStepRate:renderer.metrics?.solverStepRate??0,solverDiagnostics:renderer.metrics?.solverDiagnostics??null,historyMissing:Boolean(renderer.metrics?.historyMissing),timingSource:renderer.metrics?.timingSource||(renderer.physical?"pending":"canvas-projection"),render:renderer.metrics?{...renderer.metrics}:{mode:"canvas-projection"}};
   }
   function updatePresetStatus(model) {
     const volume=model.flow==="grmhd3d",deviations=presetDeviations(model),customized=deviations.length>0;
@@ -425,13 +477,17 @@
     else if(orbital)metricHelp="绕行坠落轨迹采用无自旋、无电荷的史瓦西时空；选择其它热盘预设可切换时空。";
     // A locked metric shows one notice in place of disabled spacetime controls.
     const physicsHelp=document.querySelector("#physics-help");physicsHelp.textContent=metricHelp;physicsHelp.hidden=!locked;
-    // Phones hide only the generic hint; scene-specific hints stay visible.
+    // The generic description stays available to assistive technology. Only
+    // the two scenes with extra playback constraints need visible guidance.
     const presetHelp=document.querySelector("#preset-help");presetHelp.classList.toggle("generic",!volume&&!orbital);
     presetHelp.textContent=volume?"原生求解器计算全局三维状态；网页实时追踪光线，计算历史不循环。":orbital?"实时计算轨迹、弯曲光路与转动发光结构；点击下方“旅程”开始。":"载入一组物理参数、波段与初始视角。";
     const observerHelp=orbital?"E=1、L=3.995 · 轨道倾角决定飞行平面；回放速度缩放固有时间。":"按固有时间沿自由落体轨迹移动，计算运动像差与频移。";
     document.querySelector("#observer-help").textContent=state.observer==="static"?"静止观察仅限能层以外；启动旅程会切换到自由落体。":observerHelp;
     document.querySelector("#look-control").hidden=!orbital||state.observer!=="infall";
     document.querySelector('label[for="tilt"]').textContent=orbital&&state.observer==="infall"?"轨道倾角":"盘面仰角";
+    // Use the signed setting for both disc elevation and orbital inclination.
+    // Camera gestures, presets and exact values all pass through this update.
+    toggle.style.setProperty("--tilt",`${state.tilt}deg`);
     // Spin and charge rows appear only for the metrics that use them.
     const spinActive=["kerr","kerr-newman"].includes(state.model),chargeActive=["reissner","kerr-newman"].includes(state.model);
     document.querySelector("#model-control").hidden=locked;
@@ -466,7 +522,16 @@
     for(const option of choices.band.options||[])option.disabled=recorded&&option.value!=="radio";
     document.querySelector("#mass-value").textContent=model.mass?`${model.mass.toLocaleString("zh-CN")} M☉`:"投影示意";
     document.querySelector("#accretion-value").textContent=!renderer.physical?"未标定":model.mdot?model.mdot.toExponential(1):"无吸积";
-    document.querySelector("#band-help").textContent={visible:"380–780 nm · 光谱积分",xray:"0.5–10 keV · 强度显色",radio:"230 GHz · 强度显色",bolometric:"总辐射 · 强度显色"}[state.band];
+    galaxy.disabled=state.display==="accuracy"||state.display==="circular";
+    galaxy.setAttribute("aria-pressed",String(state.galaxy&&!galaxy.disabled));
+    const galaxyHelp=document.getElementById("galaxy-help");
+    if(galaxy.disabled)galaxyHelp.textContent="当前显色只显示偏振或诊断数据。";
+    else if(state.band==="radio"||state.band==="xray")galaxyHelp.textContent="光学衬景，独立于当前波段的辐射读数。";
+    else if(model.flow==="thermal"&&!model.diskOuterRadius)galaxyHelp.textContent="远观时，暗淡的外盘区域会叠加宽视场银河衬景。";
+    else galaxyHelp.textContent="显示模拟星带、尘埃暗带和恒星。";
+    const bandHelp={visible:"380–780 nm · 光谱积分",xray:"0.5–10 keV · 强度显色",radio:"230 GHz · 强度显色",bolometric:"总辐射 · 强度显色"};
+    if(model.diskTemperature)bandHelp.xray+="。低温盘的 X 射线极弱，切回可见光可观察盘面。";
+    document.querySelector("#band-help").textContent=bandHelp[state.band];
     document.querySelector("#display-help").textContent={intensity:"颜色由波段与辐射强度决定。",linear:"短线方向为线偏振方向，长度对应偏振比例。",circular:"橙色为正 V，蓝色为负 V；比例显示增益 20。",accuracy:"粉色为未收敛，红色为无效；绿色显示局部积分误差。"}[state.display];
     document.querySelector("#isco-value").textContent=`${model.isco.toFixed(2)} r_g`;
     document.querySelectorAll("[data-model]").forEach(button=>{
@@ -482,7 +547,8 @@
     document.querySelector("#imaging-meta").textContent=`${{visible:"可见光",xray:"X 射线",radio:"230 GHz",bolometric:"总辐射"}[state.band]} · ${{intensity:"强度",linear:"线偏振",circular:"圆偏振",accuracy:"精度诊断"}[state.display]} · ${state.exposure.toFixed(2)}×`;
     // Model notes show the paragraphs that describe the current scene; general notes always show.
     const sceneInfo=astrophysics.scenes[state.scene],notes=new Set(["all"]);
-    if(sceneInfo.flow==="thermal")notes.add("thermal");
+    if(sceneInfo.diskTemperature)notes.add("afterglow");
+    else if(sceneInfo.flow==="thermal")notes.add("thermal");
     if(sceneInfo.flow==="grmhd")notes.add("grmhd");
     if(sceneInfo.flow==="grmhd3d")notes.add("grmhd3d");
     if(state.scene==="plunge")notes.add("plunge");
@@ -529,6 +595,7 @@
       else if(key==="display") {if(!["intensity","linear","circular","accuracy"].includes(value))throw new Error("Unsupported display");}
       else if(key==="observer") {if(!["static","infall"].includes(value))throw new Error("Unsupported observer");}
       else if(key==="look") {if(!["flight","center","outward"].includes(value))throw new Error("Unsupported viewing direction");}
+      else if(key==="galaxy") {if(typeof value!=="boolean")throw new Error("galaxy must be a boolean");}
       else if(key==="paused") {if(typeof value!=="boolean")throw new Error("paused must be a boolean");}
       else if(key==="falling") {if(typeof value!=="boolean")throw new Error("falling must be a boolean");}
       else if(key==="yaw") {if(typeof value!=="number"||!Number.isFinite(value))throw new Error("yaw must be finite");}
@@ -648,6 +715,7 @@
   document.querySelectorAll("[data-preset]").forEach(button=>button.addEventListener("click",()=>{
     const top=button.dataset.preset==="top";applySettings({tilt:top?78:18,zoom:top ? .9 : 1,yaw:0},top?"已切换至俯瞰视角。":"已切换至电影视角。");
   }));
+  galaxy.addEventListener("click",()=>applySettings({galaxy:!state.galaxy}));
   document.querySelector("#pause").addEventListener("click",()=>applySettings({paused:!state.paused},state.paused?"模拟继续播放。":"画面已暂停。"));
   document.querySelector("#fall").addEventListener("click",()=>{
     const model=astrophysics.model(state),replay=model.orbit&&Number.isFinite(state.flightRadius)&&state.flightRadius<=astrophysics.minimumRadius(model,"infall")+1e-9;
@@ -764,7 +832,7 @@
     const lifecycle=new AbortController();
     const register=tool=>{try{Promise.resolve(modelContext.registerTool(tool,{signal:lifecycle.signal})).catch(()=>{});}catch{/* Experimental registry support is optional. */}};
     register({name:"get_observation",title:"读取观测参数",description:"Read physical scene, spacetime, observer, band, actual ray samples and renderer convergence.",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true,untrustedContentHint:false},execute(input){if(input&&Object.keys(input).length)throw new Error("No arguments accepted");return snapshot();}});
-    register({name:"configure_observation",title:"调整黑洞观测",description:"Configure spacetime, physical scene, observing band and timelike observer. Density is the target ray-sampling budget, not gas density. Falling starts/stops a proper-time geodesic journey; look changes orbital camera attitude without changing its motion. Controls stay collapsed.",inputSchema:{type:"object",properties:{scene:{type:"string",enum:Object.keys(astrophysics.scenes)},model:{type:"string",enum:["schwarzschild","kerr","reissner","kerr-newman"]},spin:{type:"number",minimum:-.998,maximum:.998},charge:{type:"number",minimum:0,maximum:.95},band:{type:"string",enum:["visible","xray","radio","bolometric"]},display:{type:"string",enum:["intensity","linear","circular","accuracy"]},observer:{type:"string",enum:["static","infall"]},look:{type:"string",enum:["flight","center","outward"]},falling:{type:"boolean"},exposure:{type:"number",minimum:.05,maximum:5},tilt:{type:"number",minimum:-89,maximum:89},speed:{type:"number",minimum:.1,maximum:3},density:{type:"integer",minimum:Number(fields.density.min),maximum:Number(fields.density.max)},zoom:{type:"number",minimum:navigation.limits.min,maximum:navigation.limits.max},paused:{type:"boolean"}},additionalProperties:false},annotations:{readOnlyHint:false,untrustedContentHint:false},execute(input){if(!input||typeof input!=="object"||Array.isArray(input))throw new Error("Expected an observation object");return applySettings(input,"观测参数已更新。");}});
+    register({name:"configure_observation",title:"调整黑洞观测",description:"Configure spacetime, physical scene, observing band and timelike observer. Density is the target ray-sampling budget, not gas density. Falling starts/stops a proper-time geodesic journey; look changes orbital camera attitude without changing its motion. Controls stay collapsed.",inputSchema:{type:"object",properties:{scene:{type:"string",enum:Object.keys(astrophysics.scenes)},model:{type:"string",enum:["schwarzschild","kerr","reissner","kerr-newman"]},spin:{type:"number",minimum:-.998,maximum:.998},charge:{type:"number",minimum:0,maximum:.95},band:{type:"string",enum:["visible","xray","radio","bolometric"]},display:{type:"string",enum:["intensity","linear","circular","accuracy"]},observer:{type:"string",enum:["static","infall"]},look:{type:"string",enum:["flight","center","outward"]},falling:{type:"boolean"},galaxy:{type:"boolean"},exposure:{type:"number",minimum:.05,maximum:5},tilt:{type:"number",minimum:-89,maximum:89},speed:{type:"number",minimum:.1,maximum:3},density:{type:"integer",minimum:Number(fields.density.min),maximum:Number(fields.density.max)},zoom:{type:"number",minimum:navigation.limits.min,maximum:navigation.limits.max},paused:{type:"boolean"}},additionalProperties:false},annotations:{readOnlyHint:false,untrustedContentHint:false},execute(input){if(!input||typeof input!=="object"||Array.isArray(input))throw new Error("Expected an observation object");return applySettings(input,"观测参数已更新。");}});
     window.addEventListener("pagehide",event=>{if(!event.persisted)lifecycle.abort();});
   }
   const observer=new ResizeObserver(resize);observer.observe(scene);

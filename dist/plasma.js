@@ -85,6 +85,30 @@
     return id.map((row,i)=>row.map((v,j)=>coefficients[0]*v+coefficients[1]*J[i][j]+coefficients[2]*J2[i][j]+coefficients[3]*J3[i][j]));
   }
   const cachedSimulations=new Map();
+  // The optical disk uses dimensionless perturbations from a local shearing
+  // box. Keep them independent of the global GRMHD movie and its time limits.
+  let turbulence;
+  async function readTurbulence(){
+    const manifest=await fetch(dataBase+"afterglow-mri.json");
+    if(!manifest.ok)throw new Error("MRI manifest request failed");
+    const info=await manifest.json();
+    const [width,height,depth]=[96,48,8*31];
+    if(info.packing!=="time,z,x,y,RG8"||info.layers!==8||info.times?.length!==31||
+       info.resolution?.[0]!==height||info.resolution?.[1]!==width||info.bytes!==width*height*depth*2||
+       !/^[a-f0-9]{64}$/.test(info.sha256))throw new Error("Invalid MRI volume layout");
+    if(!globalThis.crypto?.subtle)throw new Error("MRI integrity check requires HTTPS or localhost");
+    const response=await fetch(dataBase+"afterglow-mri.bin?v="+info.sha256.slice(0,12));
+    if(!response.ok)throw new Error("MRI data request failed");
+    const bytes=new Uint8Array(await response.arrayBuffer());
+    if(bytes.byteLength!==info.bytes)throw new Error("Incomplete MRI volume");
+    const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+    if(digest!==info.sha256)throw new Error("MRI volume integrity mismatch");
+    return {width,height,depth,bytes};
+  }
+  function loadTurbulence(){
+    turbulence??=readTurbulence().catch(error=>{turbulence=null;throw error;});
+    return turbulence;
+  }
   async function readSimulationMetadata(dataset) {
     const metadataResponse=await fetch(dataBase+dataset+".json");
     if(!metadataResponse.ok)throw new Error("GRMHD data request failed");
@@ -221,5 +245,5 @@
       rho=vec3(rq,0.,rv);return j;
     }
   `;
-  globalThis.BlackHolePlasma=Object.freeze({besselK,besselTable,velocityTexture,thermalCoefficients,attenuation,multiply,identity,loadSimulation,readSimulationRecords,glsl});
+  globalThis.BlackHolePlasma=Object.freeze({besselK,besselTable,velocityTexture,thermalCoefficients,attenuation,multiply,identity,loadSimulation,loadTurbulence,readSimulationRecords,glsl});
 })();

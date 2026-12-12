@@ -15,6 +15,7 @@ node checks/run.cjs
 | core · `navigation.cjs` | 缩放映射、手势输入、去重、缓动和漂移步进 |
 | core · `idle-drift.cjs` | 真实 app 状态与事件整合：暂停、减少动态效果、预设、原子拒绝和旅程；DOM/GPU 使用替身 |
 | core · `grmhd3d-io.py` | 确定性 VTK 数据读写边界与多块拼接，包含截断、重叠和时刻不一致 |
+| data · `afterglow-data.cjs` | 余辉剪切箱数据来源、校验和、磁压增长、角动量输运及分层与时间变化 |
 | data · `grmhd3d-data.cjs` | 发布的三维数据哈希、来源、真实演化与因果速度；需完整本地数据 |
 | solver · `continuous-solver.cjs` | 检查点恢复、native/Wasm 对照和长程守恒；需 `rustc` |
 | solver · `grmhd-worker.cjs` | 生产 Worker/加载器/Wasm 的消息生命周期、快照间隔、背压和缓存 |
@@ -31,13 +32,19 @@ PLAYWRIGHT_MODULE=/path/to/playwright node checks/physical-browser.cjs http://12
 
 | 文件 | 运行时机与范围 |
 | --- | --- |
-| `physical-browser.cjs` | 通用渲染/桌面控件变更：多物理场景、各波段 Stokes I 对照、临界曲线频移与循环内天空对照、星点加宽通量、轴对称转视角复用、系数 CPU/GPU 对照、真实 Worker、原生控件和 Canvas 回退 |
+| `physical-browser.cjs` | 通用渲染/桌面控件变更，覆盖余辉湍流加载与损坏回退、银河开关与原始辐射不变、多物理场景、各波段 Stokes I 对照、临界曲线频移与循环内天空对照、星点加宽通量、轴对称转视角复用、系数 CPU/GPU 对照、真实 Worker、原生控件和 Canvas 回退 |
 | `mobile-controls.cjs` | 控制面板或尺寸处理变更：4 组代表性布局，触控、短屏滚动、动态标题、重复 resize 与全屏不可用 |
-| `render-performance.cjs` | 渲染缓存/调度变更：GPU 提交、横拖时的天空尺寸与盘缘画质、渐进采样、诊断、预算与过滤回退；使用同名 HTML 检查页 |
+| `render-performance.cjs` | 渲染缓存/调度变更：GPU 提交、横拖时的天空尺寸与盘缘画质、Retina 播放时的内环连续性与锐度、渐进采样、诊断、预算与过滤回退；使用同名 HTML 检查页 |
 | `plunge-orbit-browser.cjs` | 绕行场景变更：GPU 内外视界、盘面演化与真实旅程操作 |
 | `grmhd3d-browser.cjs` | 三维渲染/加载变更：GPU 层数不足时仅请求清单、真实数据、演化、控件及解析屏幕与连接 ODE 对照；`--smoke` 仅运行渲染冒烟，不含完整屏幕与 UI 验收 |
 | `grmhd3d-sampling.cjs` | 采样器变更：实际 GLSL 的周期接缝、空间/时间插值与历史边界；无需 HTTP 服务 |
-| `preview.cjs` | 嵌入预览/响应头变更：需 README 中的本地 Cloudflare 资产服务，普通 HTTP 服务不能验证 `_headers` |
+| `preview.cjs` | Workers 静态资源、二进制传输、首页和嵌入策略。使用 [Wrangler 本地服务](../README.md#workers)，普通 HTTP 服务不能验证 `_headers` |
+
+启动 Wrangler 后，在仓库根目录另开终端运行下列检查。
+
+```bash
+PLAYWRIGHT_MODULE=/path/to/playwright node checks/preview.cjs http://127.0.0.1:18765
+```
 
 `physical-browser.html` 是多个 GPU 套件共用的检查页，不是额外测试入口。截图、报告和可用的 trace 保留在各脚本对应的 `verification/` 子目录。
 

@@ -46,6 +46,9 @@
         return vec2(fbm(direction*9.+4.2),fbm(direction*5.+1.7));
         #endif
       }
+      // Intrinsic angular size belongs to the source sky, before lensing or
+      // footprint widening. Both rendering paths use the same background.
+      uniform float uStarScale;
       // Star layers: cutoff is the fraction of grid corners left empty, band lifts
       // the density toward the galactic plane. Fluxes follow a power law (many faint
       // stars, few bright ones) and temperatures lean cool, as in a real field.
@@ -73,7 +76,7 @@
           float seed=hash(c);if(seed<threshold)continue;
           // A star stays well inside its lattice cube so lensed, stretched images are not clipped at cell borders.
           vec3 point=normalize(c+(vec3(hash(c+2.),hash(c+7.),hash(c+11.))-.5)*.3);
-          float width=(.07+.1*hash(c+5.))/grid,delta=length(direction-point),widened=width*width+.36*footprint*footprint;
+          float width=uStarScale*(.07+.1*hash(c+5.))/grid,delta=length(direction-point),widened=width*width+.36*footprint*footprint;
           float flux=min(.2*pow(1./max(hash(c+9.),.02),.6),2.2);
           float light=exp(-delta*delta/widened)*flux*(width*width/widened);
           float temperature=2800.+9500.*pow(hash(c+13.),1.7);vec3 intrinsic=bandSpectrum(temperature),observed=bandSpectrum(temperature*g);
@@ -82,19 +85,32 @@
       }
       vec3 sky(vec3 direction,float g,float footprint){
         ${verification.skyFrequencyProbe?"return vec3(.125*g);":""}
-        vec3 plane=normalize(vec3(.88,.34,.33)),center=normalize(vec3(-.2,.82,-.54));
+        vec3 plane=normalize(vec3(.72,.18,.67)),center=normalize(vec3(-.35,.92,.15));
         float latitude=dot(direction,plane),coreward=.5+.5*dot(direction,center);
-        float band=exp(-latitude*latitude*18.);
-        // Dust lanes absorb part of the unresolved starlight and its stars.
-        vec2 noise=skyNoise(direction);float lanes=smoothstep(.52,.74,noise.x),clouds=.45+.9*noise.y;
-        float milky=band*clouds*(.55+.9*coreward)*(1.-.75*lanes);
-        float haze=.0014*milky;
-        // The same spectral scaling used for the disk handles observer Doppler
-        // colors and intensity. Fixed-color g^3 would overboost hot radio/optical
-        // stars and omit the change of their observed color temperature.
-        vec3 intrinsic=bandSpectrum(5000.);
-        float stellar=1.-.6*band*lanes;
-        return stellar*(starField(direction,45.,.9325,g,band,footprint)+starField(direction,80.,.91,g,band,footprint)+starField(direction,135.,.9475,g,band,footprint))+bandSpectrum(4200.*g)/max(1e-20,max(max(intrinsic.x,intrinsic.y),intrinsic.z))*haze;
+        // A sky-fixed synthetic Milky Way. Cool diffuse light surrounds
+        // a warm central bulge split by foreground dust. Evaluate the fine
+        // filaments on the sphere, avoiding seams at a panorama's meridian.
+        vec2 cloud=skyNoise(direction);
+        float fine=valueNoise(direction*127.+8.7);
+        float grain=valueNoise(direction*319.+31.);
+        float dust=cloud.x-.5+.22*(fine-.5)+.12*(grain-.5);
+        float b=latitude+.095*(cloud.y-.5);
+        float band=exp(-102.*b*b),bulge=exp(-13.*(1.-coreward));
+        float d=b+.095*dust;
+        float lane=exp(-990.*d*d)*(.65+.34*smoothstep(-.18,.16,dust));
+        float extinction=(1.-lane)*(1.-.72*band*smoothstep(-.03,.24,dust));
+        float clouds=clamp(.45+1.65*(cloud.y-.4)+.38*(fine-.5)+.22*(grain-.5),.04,1.6);
+        // Integrate two stellar populations through the same frequency
+        // shift as the resolved stars. No light is added to captured rays.
+        vec3 blue=bandSpectrum(8600.),gold=bandSpectrum(4550.);
+        vec3 arms=bandSpectrum(8600.*g)/max(1e-20,max(blue.r,max(blue.g,blue.b)));
+        vec3 core=bandSpectrum(4550.*g)/max(1e-20,max(gold.r,max(gold.g,gold.b)));
+        vec3 diffuse=.039*band*arms+.064*bulge*exp(-135.*b*b)*core;
+        vec3 stars=starField(direction,45.,.9325,g,band,footprint)+starField(direction,80.,.89,g,band,footprint)+starField(direction,135.,.926,g,band,footprint);
+        // More faint sources along the disk and towards the bulge, behind
+        // the same dust. Keep the diffuse light and each star's width fixed.
+        if(band>.02)stars+=1.6*smoothstep(.02,.3,band)*starField(direction,225.,.975,g,band*(1.2+.65*bulge),footprint);
+        return extinction*clouds*diffuse+mix(.24,1.,extinction)*stars;
       }
     `;
     // The optical PSF is a display cache, independent of physical radiance and
@@ -115,10 +131,13 @@
       in vec2 vUv;layout(location=0) out vec4 radiance;layout(location=1) out vec4 stokes;layout(location=2) out vec4 diagnostic;layout(location=3) out vec4 skyMap;
       uniform vec3 uOrigin;uniform vec4 uObserver,uRight,uUp,uForward;
       uniform vec2 uExtent,uConstants,uJitter;uniform float uDistance,uSpin,uCharge,uHorizon,uIsco,uInner,uOuter,uTime,uRg,uDensityUnit,uSpectrumReference,uTolerance,uChart,uRadialSpeed,uElectronRatio,uMediumStep,uDiskCount,uSkyRadius,uEmissionScale,uDiskSplit,uFarStep,uInitialStep;
+      uniform bool uResidualDisk;
+      uniform highp sampler3D uTurbulence;
       uniform int uFlow,uBand,uPolarization,uMaxSteps,uFrameCount,uHotspot,uSkyEnabled,uDiskStructure,uAzimuthalCount,uPlaneTransport;
       uniform float uRadialCount,uPolarCount,uPolarMinimum,uPolarSpan,uPhiMinimum,uGasGamma,uAtmosMinimum,uAtmosCoefficient,uAtmosPower;
       uniform sampler2D uDisk,uSpectrum,uBessel,uTheta;
-      uniform sampler2D uCoarseImage,uCoarseDiagnostic,uCoarseSky;uniform int uRefine,uDeferSky;uniform float uEdgeFloor;
+      uniform sampler2D uCoarseImage,uCoarseDiagnostic,uCoarseSky;uniform int uRefine,uDeferSky;uniform float uEdgeFloor;uniform vec2 uFineTexel;
+      uniform float uRimPhase;
       uniform sampler2DArray uFluid,uVelocity,uMagnetic;
       const int MAX_FLUID_FRAMES=169; // 41 historical layers + 128 logical-time slots
       uniform float uTimes[MAX_FLUID_FRAMES];uniform int uLayers[MAX_FLUID_FRAMES];uniform vec2 uGrid;
@@ -165,7 +184,11 @@
       float bandIntensity(vec3 c){return uBand==0?dot(c,vec3(.2126,.7152,.0722)):c.r;}
       // CPU and GPU share logarithmic radius coordinates, retaining inner-edge detail.
       vec4 disk(float r){
-        float radius=clamp(r,uInner,uOuter),index=radius<=uIsco?log(radius/uInner)/log(uIsco/uInner)*uDiskSplit:uDiskSplit+log(radius/uIsco)/log(uOuter/uIsco)*(uDiskCount-1.-uDiskSplit);
+        float radius=clamp(r,uInner,uOuter),index;
+        // The residual disc has no plunging branch and may start at ISCO.
+        // Use one logarithmic interval, including when inner == ISCO.
+        if(uResidualDisk)index=log(radius/uInner)/log(uOuter/uInner)*(uDiskCount-1.);
+        else index=radius<=uIsco?log(radius/uInner)/log(uIsco/uInner)*uDiskSplit:uDiskSplit+log(radius/uIsco)/log(uOuter/uIsco)*(uDiskCount-1.-uDiskSplit);
         #ifdef DISK_MANUAL_INTERPOLATION
         int lo=int(floor(index)),hi=min(lo+1,int(uDiskCount)-1);return mix(texelFetch(uDisk,ivec2(lo,0),0),texelFetch(uDisk,ivec2(hi,0),0),fract(index));
         #else
@@ -251,13 +274,58 @@
         if(rayChart<0.){float ur=dot(m.dr,velocity.xyz);velocity.xy+=(rayChart-1.)*uSpin*(1./delta-1./D)*ur*vec2(-x.y,x.x);velocity.w+=(rayChart-1.)*(2.*r-uCharge*uCharge)/delta*ur;}
         return true;
       }
+      // One MRI frame occupies eight adjacent height layers. Hardware
+      // trilinear filtering wraps only in azimuth. Clamp to layer centres
+      // so rays outside the photosphere cannot sample a different time.
+      vec2 mriFrame(float frame,float azimuth,float radius,float z){
+        float layer=frame*8.+clamp(4.+z,.5,7.5);
+        // Across each radial boundary the source box is shear-periodic:
+        // q*Lx/Ly times the snapshot phase (35.6 + .4*frame) in turns.
+        // Interpolate the two boundary cells with the corresponding shift.
+        float shift=.7+.3*frame,tile=floor(radius-.5/48.);
+        float x=radius-tile,y=azimuth+shift*tile;
+        vec2 value=textureLod(uTurbulence,vec3(y,x,layer/248.),0.).rg;
+        float seam=x*48.-47.5;
+        if(seam>0.)value=mix(value,textureLod(uTurbulence,vec3(y+shift,0.,layer/248.),0.).rg,seam);
+        return 3.*value;
+      }
+      vec2 mriPair(float centre,float offset,float material,float radius,float z){
+        // In local units y/Ly drifts by -q*(x/Ly)*Omega*dt. Undo only
+        // this background shear for each native slice, leaving the resolved
+        // eddies free to move. Apply the actual orbital speed in its place.
+        float sampleTime=centre+offset;
+        float first=clamp(floor(sampleTime),0.,29.);
+        float shear=-.3*(radius-.5); // q=1.5, Lx/Ly=.5, Omega*dt=.4
+        float y=material+shear*(first-centre);
+        return mix(mriFrame(first,y,radius,z),mriFrame(first+1.,y+shear,radius,z),sampleTime-first);
+      }
+      vec2 mriWindow(float window,float offset,float azimuth,float omega,float radius,float z){
+        float centre=6.+6.*mod(window,4.);
+        float material=(azimuth-omega*offset*16.)/(2.*PI)-.47*window;
+        // A local patch does not span the whole optical annulus. Mix two
+        // projection scales of the same volume. Integer azimuthal repeats
+        // close exactly at 2 pi and both scales follow the local orbit.
+        vec2 large=mriPair(centre,offset,material,radius,z);
+        vec2 small=mriPair(centre,offset,5.*material+.35*radius,3.25*radius-1.125,z);
+        return mix(large,small,.64);
+      }
+      vec2 mriFactors(float phi,float omega,float r,float z,float time){
+        // Project one box across the annulus. Adjacent windows overlap by
+        // six outputs; crossfading re-anchors the shear before it winds the
+        // cells into rings. The finite box is reused, not extrapolated.
+        float radius=clamp(log(r/uInner)/log(uOuter/uInner),0.,1.);
+        float phase=time/96.,window=floor(phase),w=fract(phase);
+        vec2 a=mriWindow(window,6.*w,phi,omega,radius,z);
+        vec2 b=mriWindow(window+1.,6.*(w-1.),phi,omega,radius,z);
+        return mix(a,b,smoothstep(0.,1.,w));
+      }
       float thermalFluxPattern(float phase,float radial,float seed){
         // Non-resonant integer modes keep the annular average exactly one.
         return (1.+.9*sin(3.*phase+9.*radial+seed))*(1.+.65*sin(7.*phase-19.*radial-1.7*seed))
              *(1.+.4*sin(17.*phase+37.*radial+2.3*seed))*(1.+.2*sin(41.*phase-71.*radial-3.1*seed));
       }
-      float thermalFluxModulation(vec3 x,Geometry m,vec4 velocity,float time){
-        if(uDiskStructure==0)return 1.;
+      vec2 thermalFactors(vec3 x,Geometry m,vec4 velocity,float time,float z){
+        if(uDiskStructure==0)return vec2(1.);
         float r=m.r,delta=r*r-2.*r+uSpin*uSpin+uCharge*uCharge,ur=dot(m.dr,velocity.xyz);
         float phi=atan(x.y,x.x),angular=(x.x*velocity.y-x.y*velocity.x)/(x.x*x.x+x.y*x.y),clock=velocity.w;
         if(rayChart<0.){
@@ -265,7 +333,11 @@
           angular+=2.*uSpin*(1./delta-1./(r*r+uSpin*uSpin))*ur;
           clock+=2.*(2.*r-uCharge*uCharge)/delta*ur;
         }
-        float omega=angular/clock,radial=log(r/uIsco),epoch=floor(time/64.),age=time-epoch*64.;
+        float omega=angular/clock;
+        // Convert Cartesian azimuth to the ingoing KS angle. Circular gas in
+        // the residual disk has zero radial velocity, so omega is unchanged.
+        if(uResidualDisk)return mriFactors(phi-atan(uSpin/r),omega,r,z,time);
+        float radial=log(r/uIsco),epoch=floor(time/64.),age=time-epoch*64.;
         // Prescribed surface-flux fluctuations, advected with the SAME fluid
         // angular velocity used for Doppler shifts. This is not a GRMHD solve.
         // Blend finite-lived realizations to avoid indefinitely winding a
@@ -275,7 +347,33 @@
         // T^4 modulation preserves the base radial bolometric flux.
         float previous=thermalFluxPattern(phi-omega*(age+64.),radial,(epoch-1.)*2.39996323);
         float current=thermalFluxPattern(phi-omega*age,radial,epoch*2.39996323);
-        return mix(previous,current,smoothstep(0.,64.,age));
+        return vec2(mix(previous,current,smoothstep(0.,64.,age)),1.);
+      }
+      // Sample one physical atmosphere for intensity and polarised transfer.
+      // The emission clock and the advected azimuth must use the same chart.
+      bool thermalSample(vec3 x,Geometry m,float time,out vec4 velocity,out float ne,out float t){
+        float r=m.r;
+        vec4 f=disk(r);
+        float z=x.z/max(1e-5,f.y);
+        if(abs(z)>8.||!thermalEmitter(x,m,velocity))return false;
+        if(rayChart<0.&&(uHotspot==1||uDiskStructure!=0))time+=2.*(chartIntegral(r).y-chartIntegral(uDistance).y);
+        // R scales the heating flux, G the grey opacity. Both are sampled
+        // at this ray segment's emission time and height, not screen UVs.
+        vec2 factors=thermalFactors(x,m,velocity,time,z);
+        float temperatureRatio=pow(factors.r,.25);
+        // Compensate for thermal expansion at fixed orbital frequency.
+        // The height-dependent MRI factors can still vary the local column.
+        float stretch=uResidualDisk?sqrt(temperatureRatio):1.;
+        z/=stretch;
+        ne=f.z*factors.g*exp(-.5*z*z)/stretch;
+        t=f.x*temperatureRatio;
+        if(uHotspot==1){
+          float spot=max(uIsco*1.8,7.),omega=1./(pow(spot,1.5)+uSpin),phi=atan(x.y,x.x);
+          if(rayChart<0.)phi+=2.*atan(uSpin/r)+2.*(chartIntegral(r).x-chartIntegral(uDistance).x);
+          float phase=phi-omega*time,distance=(r-spot)*(r-spot)+4.*r*spot*(sin(phase*.5)*sin(phase*.5));
+          t*=pow(1.+8.*exp(-distance/1.5),.25);
+        }
+        return true;
       }
       #ifndef THERMAL_SCALAR
       void source(vec3 x,vec4 p,float time,vec4 horizontal,vec4 vertical,out vec3 color,out float alpha,out vec3 absorption,out vec3 rho,out vec4 equilibrium,out float emittedEnergy){
@@ -289,8 +387,7 @@
           // class, without integrating two connection ODEs at every step.
           vec4 n,t;planeScreen(x,p,m,n,t);horizontal=planeWeights.x*n+planeWeights.y*t;vertical=planeWeights.z*n+planeWeights.w*t;
         }
-        // Ordinary axisymmetric thermal matter has no emission-time dependence.
-        if(rayChart<0.&&(uFlow==2||uHotspot==1||uDiskStructure==1))time+=2.*(chartIntegral(r).y-chartIntegral(uDistance).y);
+        if(rayChart<0.&&uFlow==2)time+=2.*(chartIntegral(r).y-chartIntegral(uDistance).y);
         // Finite simulation history is not wrapped or extrapolated into a
         // different epoch. Geometry and the sky continue beyond missing cells.
         if(uFlow==2&&(time<uTimes[0]||time>uTimes[uFrameCount-1]))return;
@@ -315,19 +412,8 @@
           magnetic=rayChart>0.?field:convertVector(field,physical,x,r,1.,-1.);
           B=magneticNorm*sqrt(4.*PI*uDensityUnit*8.98755179e20);
         } else {
-          vec4 f=disk(r);float height=max(1e-5,f.y),z=x.z/height;
-          if(abs(z)>8.)return;ne=f.z*exp(-.5*z*z);t=f.x;
-          // Normalize in the regular chart before applying its time/radial
-          // Jacobian. The same exact congruence is shared with the scalar path.
-          if(!thermalEmitter(x,m,velocity))return;magnetic=vec4(0.);
-          t*=pow(thermalFluxModulation(x,m,velocity,time),.25);
-          if(uHotspot==1){
-            float spot=max(uIsco*1.8,7.),omega=1./(pow(spot,1.5)+uSpin),physicalPhi=atan(x.y,x.x);
-            if(rayChart<0.)physicalPhi+=2.*atan(uSpin/r)+2.*(chartIntegral(r).x-chartIntegral(uDistance).x);
-            float phase=physicalPhi-omega*time;
-            float distance=(r-spot)*(r-spot)+4.*r*spot*(sin(phase*.5)*sin(phase*.5));
-            t*=pow(1.+8.*exp(-distance/1.5),.25);
-          }
+          if(!thermalSample(x,m,time,velocity,ne,t))return;
+          magnetic=vec4(0.);
         }
         emittedEnergy=dot(p,velocity);if(emittedEnergy<=0.)return;float g=1./emittedEnergy;
         // Optical-band integration uses B_nu(g T); g^3 is already included
@@ -381,18 +467,8 @@
       void sourceIntensity(vec3 x,vec4 p,float time,out vec3 color,out float alpha,out float emittedEnergy){
         color=vec3(0.);alpha=0.;emittedEnergy=1.;if(uFlow==0)return;
         Geometry m=metric(x,uSpin,uCharge);float r=m.r;if(r<uInner||r>uOuter)return;
-        vec4 f=disk(r);float height=max(1e-5,f.y),z=x.z/height;if(abs(z)>8.)return;
-        float ne=f.z*exp(-.5*z*z),t=f.x;
-        // Both the hotspot and advected surface structure use retarded time.
-        if(rayChart<0.&&(uHotspot==1||uDiskStructure==1))time+=2.*(chartIntegral(r).y-chartIntegral(uDistance).y);
-        vec4 velocity;if(!thermalEmitter(x,m,velocity))return;
-        t*=pow(thermalFluxModulation(x,m,velocity,time),.25);
-        if(uHotspot==1){
-          float spot=max(uIsco*1.8,7.),omega=1./(pow(spot,1.5)+uSpin),phi=atan(x.y,x.x);
-          if(rayChart<0.)phi+=2.*atan(uSpin/r)+2.*(chartIntegral(r).x-chartIntegral(uDistance).x);
-          float phase=phi-omega*time,distance=(r-spot)*(r-spot)+4.*r*spot*(sin(phase*.5)*sin(phase*.5));
-          t*=pow(1.+8.*exp(-distance/1.5),.25);
-        }
+        vec4 velocity;float ne,t;
+        if(!thermalSample(x,m,time,velocity,ne,t))return;
         emittedEnergy=dot(p,velocity);if(emittedEnergy<=0.)return;float g=1./emittedEnergy;
         float hardening=1.+.7*smoothstep(1e5,1e6,t);if(r<uIsco)hardening*=pow(uIsco/r,.5);
         color=bandSpectrum(t*g*hardening)/pow(hardening,4.);alpha=ne*6.6524587321e-25;
@@ -420,6 +496,22 @@
       // finer grid. Only fine pixels whose coarse neighbourhood changes ray status
       // or luminance contrast trace a ray; the rest reuse the coarse image.
       ${filter}
+      // A thin higher-order image can miss the coarse samples completely.
+      // Use the actual capture boundary, independent of brightness and
+      // camera pose, to select a narrow strip for fresh rays.
+      vec2 captureNormal(vec2 uv){
+        ivec2 size=textureSize(uCoarseDiagnostic,0),last=size-1;
+        ivec2 c=clamp(ivec2(uv*vec2(size)),ivec2(0),last);
+        bool captured=texelFetch(uCoarseDiagnostic,c,0).x==2.;
+        // The thin secondary image extends farther on the escape side.
+        int radius=captured?1:2;
+        vec2 normal=vec2(0.);
+        for(int j=-1;j<=1;j+=2)for(int i=-1;i<=1;i+=2){
+          ivec2 n=clamp(c+radius*ivec2(i,j),ivec2(0),last);
+          if((texelFetch(uCoarseDiagnostic,n,0).x==2.)!=captured)normal+=vec2(i,j);
+        }
+        return dot(normal,normal)>0.?normalize(normal):vec2(0.);
+      }
       bool refineEdge(vec2 uv){
         ivec2 last=textureSize(uCoarseDiagnostic,0)-1,c=clamp(ivec2(floor(uv*vec2(last+1))),ivec2(0),last);
         float status=texelFetch(uCoarseDiagnostic,c,0).x,lo=1e30,hi=0.,lum[9];
@@ -441,10 +533,9 @@
         float middle=.5*(hi+lo);int bright=0;for(int k=0;k<9;k++)if(lum[k]>middle)bright++;
         return bright>=3&&bright<=6;
       }
-      void main(){
-        if(uRefine==1&&!refineEdge(vUv)){radiance=filtered(uCoarseImage,vUv);stokes=vec4(0.);diagnostic=vec4(0.);skyMap=uDeferSky==1?filtered(uCoarseSky,vUv):vec4(0.);return;}
+      void traceRay(vec2 uv){
         rayChart=uChart;
-        vec2 impact=(vUv+uJitter-.5)*uExtent;vec3 direction=normalize(vec3(impact/uDistance,1.));
+        vec2 impact=(uv-.5)*uExtent;vec3 direction=normalize(vec3(impact/uDistance,1.));
         vec4 spatial=direction.x*uRight+direction.y*uUp+direction.z*uForward;
         vec4 k=-uObserver+spatial;Geometry initial=metric(uOrigin,uSpin,uCharge);vec4 initialP=lower4(k,initial);
         #ifndef THERMAL_SCALAR
@@ -497,12 +588,21 @@
           // In the empty thermal far field, the embedded error estimator chooses
           // the accepted step. Retain the tighter geometric cap inside matter.
           float speed=max(1.,length(velocity.xyz)),limit=(uFlow==1&&m.r>uOuter?uFarStep:.22)*m.r/speed;
+          // A ray returning through the central cavity can re-enter the
+          // annulus from below ISCO. Resolve this rim just like the outer one.
+          if(uResidualDisk&&m.r<=uInner&&radial>0.)
+            limit=min(limit,max(.25*disk(uInner).y*uMediumStep,.8*(uInner-m.r))/speed);
           if(uFlow==1&&m.r>uInner){
             float height=max(1e-5,disk(min(m.r,uOuter)).y);
             if(m.r>uOuter&&radial<0.)limit=min(limit,max(.25*height*uMediumStep,.8*(m.r-uOuter))/speed);
             if(m.r<=uOuter){
               if(x.z*velocity.z<0.||abs(x.z)<8.*height)limit=min(limit,max(.35*height*uMediumStep,.65*(abs(x.z)-5.*height))/max(.02,abs(velocity.z)));
-              if(abs(x.z)<8.*height)limit=min(limit,.08*uMediumStep*m.r/speed);
+              // A grazing ray can follow the layer for many radial bands.
+              // Limit its in-plane advance as well as its vertical step.
+              if(abs(x.z)<8.*height){
+                float fraction=uResidualDisk?.018:.08;
+                limit=min(limit,fraction*uMediumStep*m.r/speed);
+              }
             }
           }
           if(uFlow==2&&m.r<uOuter){
@@ -576,7 +676,7 @@
           #else
           float skyWeight=max(0.,(transfer*vec4(1.,0.,0.,0.)).x);
           #endif
-          if(uDeferSky==1){if(lit)deferred=vec4(normalize(velocity)*(skyWeight/energy),skyWeight);lit=false;}
+          if(uDeferSky==1){if(uSkyEnabled==1)deferred=vec4(normalize(velocity)*(skyWeight/energy),skyWeight);lit=false;}
           vec3 background=lit?sky(normalize(velocity),1./energy,0.):vec3(0.);
           #ifdef THERMAL_SCALAR
           total+=background*transmission;totalStokes.x+=transmission*bandIntensity(background);
@@ -594,6 +694,36 @@
         #endif
         // Alpha exposes residual intensity transmission for scientific checks.
         radiance=vec4(max(total,vec3(0.)),residual);stokes=totalStokes;diagnostic=vec4(float(status),float(accepted),maxError,status==0?metric(x,uSpin,uCharge).r:depth);skyMap=deferred;
+      }
+      void main(){
+        vec2 normal=uRefine!=0&&uResidualDisk?captureNormal(vUv-uJitter):vec2(0.);
+        bool rim=dot(normal,normal)>0.;
+        if(uRefine==2&&!rim)discard;
+        if(uRefine==1&&!rim&&!refineEdge(vUv)){radiance=filtered(uCoarseImage,vUv);stokes=vec4(0.);diagnostic=vec4(0.);skyMap=uDeferSky==1?filtered(uCoarseSky,vUv):vec4(0.);return;}
+        // On a new view use two points along the normal with pixel variance
+        // 1/12. During playback interleave eight strata across frames.
+        // Paused refinement uses a four-point rotated grid at one event.
+        // Negative alpha tags a refined texel only in the display history.
+        vec4 history=vec4(0.);
+        if(uRefine==2&&uRimPhase!=0.)history=texelFetch(uCoarseImage,ivec2(gl_FragCoord.xy),0);
+        const vec2 offsets[4]=vec2[4](vec2(-.375,-.125),vec2(.125,-.375),vec2(.375,.125),vec2(-.125,.375));
+        int count=rim?4:1;
+        if(uRefine==2)count=history.a<0. ? 1 : 2;
+        vec4 light=vec4(0.),escapeMap=vec4(0.);
+        for(int i=0;i<count;i++){
+          vec2 offset=offsets[i];
+          if(uRefine==2){
+            float side=i==0?-1.:1.;
+            offset=normal*(history.a<0. ? uRimPhase : .288675*side);
+          }
+          traceRay(vUv+(rim?offset*uFineTexel:uJitter));
+          light+=radiance;escapeMap+=skyMap;
+        }
+        radiance=light/float(count);skyMap=escapeMap/float(count);
+        if(uRefine==2){
+          if(history.a<0.)radiance.rgb=mix(radiance.rgb,history.rgb,.67);
+          radiance=vec4(min(radiance.rgb,vec3(6.e4)),-1.);
+        }
       }
     `;
     // Bloom pyramid. A bright pass prefilters the image into a base level whose
@@ -663,12 +793,31 @@
     const skyComposite=`#version 300 es
       #define SKY_BAKED
       precision highp float;in vec2 vUv;out vec4 color;
+      uniform sampler2D uStatus,uForeground;
+      uniform bool uOuterContext;
+      uniform mat3 uContextBasis;
       uniform sampler2D uSkyMap,uSpectrum;uniform samplerCube uSkyNoise;uniform vec2 uOffset,uTurn,uCameraExtent;uniform vec4 uKillingEnergy;uniform float uFootprint;
       ${filter}
       ${spectrumGlsl}
       ${skyGlsl}
       void main(){
         vec4 map=filtered(uSkyMap,vUv-uOffset);float reach=length(map.xyz);
+        // In extended thermal models the camera is inside the outer
+        // atmosphere, which can cover the entire sky. Supply a labelled
+        // wide-field context only behind dim, optically saturated outskirts.
+        // This is display-only: neither the actual escape map nor the
+        // radiance, transmission or Stokes buffers are modified.
+        if(uOuterContext&&map.w==0.){
+          ivec2 dimensions=textureSize(uStatus,0);
+          float status=texelFetch(uStatus,min(ivec2(vUv*vec2(dimensions)),dimensions-1),0).r;
+          if(status==3.){
+            vec3 light=filtered(uForeground,vUv).rgb;
+            vec3 axis=uContextBasis*vec3(vUv-.5,1.);
+            float outer=smoothstep(.13,.28,length(axis-uContextBasis[2]));
+            map.w=outer*(1.-smoothstep(.005,.085,max(light.r,max(light.g,light.b))));
+            reach=length(axis);map.xyz=axis;
+          }
+        }
         // uTurn rotates escape directions about the spin axis by the yaw turned
         // since the trace (cos, sin); see draw().
         vec3 direction=vec3(uTurn.x*map.x-uTurn.y*map.y,uTurn.y*map.x+uTurn.x*map.y,map.z)/max(reach,1e-30);
@@ -697,8 +846,34 @@
     `;
     const display=`#version 300 es
       precision highp float;in vec2 vUv;out vec4 color;
-      uniform sampler2D uImage,uStokes,uDiagnostic,uGlow,uStars;uniform vec2 uOutput;uniform float uExposure;uniform int uBand,uDisplay,uDither,uAddStars;
+      uniform sampler2D uImage,uStokes,uDiagnostic,uGlow,uStars;uniform vec2 uOutput;uniform float uExposure,uSkyExposure;uniform int uBand,uDisplay,uDither,uAddStars;
+      uniform float uEdgeRadius;
       ${filter}
+      float luminance(vec3 value){return dot(value,vec3(.2126,.7152,.0722));}
+      vec3 contourLight(vec3 light){
+        vec2 stepUV=uEdgeRadius/vec2(textureSize(uImage,0));
+        vec2 x=vec2(stepUV.x,0.),y=vec2(0.,stepUV.y);
+        float c=luminance(light);
+        float l=luminance(filtered(uImage,vUv-x).rgb),r=luminance(filtered(uImage,vUv+x).rgb);
+        float b=luminance(filtered(uImage,vUv-y).rgb),t=luminance(filtered(uImage,vUv+y).rgb);
+        float high=max(c,max(max(l,r),max(t,b))),low=min(c,min(min(l,r),min(t,b)));
+        if(high-low<.15*high+.0005)return light;
+        // Local gradient tensor. Opposite slopes on the two sides of a
+        // subpixel arc reinforce each other instead of cancelling out.
+        vec4 corners=vec4(luminance(filtered(uImage,vUv-x-y).rgb),luminance(filtered(uImage,vUv+x-y).rgb),
+                          luminance(filtered(uImage,vUv-x+y).rgb),luminance(filtered(uImage,vUv+x+y).rgb));
+        vec4 dx=vec4(b+c,-b-c,t+c,-t-c)+vec4(-l,r,-l,r)+corners*vec4(-1.,1.,-1.,1.);
+        vec4 dy=vec4(l+c,r+c,-l-c,-r-c)+vec4(-b,-b,t,t)+corners*vec4(-1.,-1.,1.,1.);
+        float xx=dot(dx,dx),yy=dot(dy,dy);
+        vec2 axis=vec2(xx-yy,2.*dot(dx,dy));
+        float coherence=length(axis)/max(xx+yy,1e-12);
+        if(coherence<.2)return light;
+        float angle=.5*atan(axis.y,axis.x);
+        vec2 tangent=vec2(-sin(angle),cos(angle))*stepUV;
+        vec3 along=.28*light+.24*(filtered(uImage,vUv-tangent).rgb+filtered(uImage,vUv+tangent).rgb)
+                              +.12*(filtered(uImage,vUv-2.*tangent).rgb+filtered(uImage,vUv+2.*tangent).rgb);
+        return mix(light,along,smoothstep(.2,.7,coherence)*smoothstep(.15,.55,(high-low)/high));
+      }
       float aces1(float c){c=max(c,0.);return clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.,1.);}
       // Filmic curve on the brightest channel keeps channel ratios (hue), then
       // lets very bright pixels drift toward white instead of clipping flat.
@@ -719,6 +894,7 @@
       }
       void main(){
         vec3 light=filtered(uImage,vUv).rgb,bloom=filtered(uGlow,vUv).rgb;
+        if(uEdgeRadius>0.)light=contourLight(light);
         if(uAddStars==1)light=min(light+texture(uStars,vUv).rgb,vec3(6e4));
         vec3 rgb=tone((light+bloom)*uExposure);
         if(uBand!=0)rgb=falseColor(aces1(((light+bloom)*uExposure).r),uBand);
@@ -731,6 +907,13 @@
         } else if(uDisplay==2){vec4 s=filtered(uStokes,vUv);float v=s.w/max(1e-12,s.x),strength=clamp(abs(v)*20.,0.,1.);rgb=mix(vec3(.12,.15,.18),v>0.?vec3(1.,.46,.12):vec3(.13,.65,.9),strength)*aces1(s.x*uExposure);}
         // Categorical diagnostics must never blend a failed ray into its neighbor.
         else if(uDisplay==3){ivec2 dimensions=textureSize(uDiagnostic,0);vec4 d=texelFetch(uDiagnostic,min(ivec2(vUv*vec2(dimensions)),dimensions-1),0);rgb=d.x==0.?vec3(1.,.1,.8):d.x==4.?vec3(1.,0.,0.):vec3(d.y/600.,d.z*500.,.08);}
+        // Radio and X-ray displays carry an explicitly optical backdrop.
+        // Composite after the false-colour curve, without the radio gain,
+        // so it never enters the source radiance or the Stokes readout.
+        if(uAddStars==2){
+          float visibility=1.-smoothstep(.01,.36,max(rgb.r,max(rgb.g,rgb.b)));
+          rgb+=visibility*tone(texture(uStars,vUv).rgb*uSkyExposure);
+        }
         rgb=encode(rgb);
         // Triangular dither hides 8-bit banding in the dark gradients. It fades out
         // to nothing at true black so the shadow stays exactly black.
@@ -741,17 +924,38 @@
         color=vec4(rgb,1.);
       }
     `;
-    // Temporal resolve for interactive frames. History is clamped to the current
-    // 3x3 neighbourhood, which bounds ghosting without motion vectors.
+    // Reconstruct radiance on a finer grid without changing the raw ray
+    // buffers. Each ray landed at pixel centre + jitter, so gather around
+    // the inverse-shifted coordinate, not the same integer index each frame.
     const resolve=`#version 300 es
       precision highp float;in vec2 vUv;out vec4 color;
-      uniform sampler2D uCurrent,uHistory;uniform float uBlend;uniform int uHasHistory;
+      uniform highp sampler2D uCurrent,uHistory;
+      uniform vec2 uOffset;uniform bool uHasHistory;
       void main(){
-        ivec2 pixel=ivec2(gl_FragCoord.xy),last=textureSize(uCurrent,0)-1;vec4 current=texelFetch(uCurrent,pixel,0);
-        if(uHasHistory==0){color=current;return;}
-        vec4 low=current,high=current;
-        for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){vec4 n=texelFetch(uCurrent,clamp(pixel+ivec2(i,j),ivec2(0),last),0);low=min(low,n);high=max(high,n);}
-        color=mix(clamp(texelFetch(uHistory,pixel,0),low,high),current,uBlend);
+        ivec2 size=textureSize(uCurrent,0),last=size-1;
+        vec2 p=vUv*vec2(size)-.5-uOffset;
+        ivec2 origin=ivec2(floor(p));vec2 f=fract(p);
+        vec3 sum=vec3(0.),lo=vec3(1.e30),hi=vec3(0.);
+        float weight=0.;
+        for(int j=0;j<2;j++)for(int i=0;i<2;i++){
+          ivec2 offset=ivec2(i,j);
+          vec3 value=texelFetch(uCurrent,clamp(origin+offset,ivec2(0),last),0).rgb;
+          vec2 delta=f-vec2(offset);
+          float w=exp(-6.*dot(delta,delta));
+          if(!uHasHistory)w=(1.-abs(delta.x))*(1.-abs(delta.y));
+          sum+=w*value;weight+=w;
+          lo=min(lo,value);hi=max(hi,value);
+        }
+        // Nonnegative alpha is accumulated sample weight. Never reuse a
+        // tagged rim sample as history for the lower-resolution disk.
+        // Reject stale features when the neighbourhood no longer contains
+        // them, and age old rays as the emitting gas moves.
+        if(uHasHistory){
+          vec4 history=texelFetch(uHistory,ivec2(gl_FragCoord.xy),0);
+          float w=.76*max(0.,history.a);
+          sum+=w*clamp(history.rgb,lo,hi);weight+=w;
+        }
+        color=vec4(min(sum/weight,vec3(6.e4)),weight);
       }
     `;
     const resources=[];
@@ -772,6 +976,18 @@
     gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
     const textures=new Set();
     function texture(width,height,data=null,depth=0,format=gl.RGBA32F){const t=gl.createTexture(),target=depth?gl.TEXTURE_2D_ARRAY:gl.TEXTURE_2D,linear=floatLinear||format===gl.RGBA16F?gl.LINEAR:gl.NEAREST;gl.bindTexture(target,t);gl.texParameteri(target,gl.TEXTURE_MIN_FILTER,linear);gl.texParameteri(target,gl.TEXTURE_MAG_FILTER,linear);gl.texParameteri(target,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(target,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);if(depth)gl.texImage3D(target,0,gl.RGBA32F,width,height,depth,0,gl.RGBA,gl.FLOAT,data);else gl.texImage2D(target,0,format,width,height,0,gl.RGBA,gl.FLOAT,data);textures.add(t);metrics.registeredTextures=textures.size;return t;}
+    // A complete 1-texel volume keeps the shared shader valid on all
+    // scenes, including before the first verified turbulence data arrives.
+    const turbulenceTexture=gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_3D,turbulenceTexture);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_WRAP_S,gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_WRAP_R,gl.CLAMP_TO_EDGE);
+    gl.texImage3D(gl.TEXTURE_3D,0,gl.RG8,1,1,1,0,gl.RG,gl.UNSIGNED_BYTE,new Uint8Array([85,85]));
+    textures.add(turbulenceTexture);
+    metrics.turbulenceStatus="idle";
     const diskCount=2048,diskTexture=texture(diskCount,1),spectrumTexture=texture(768,1),besselTexture=texture(384,1,P.besselTable());
     const thetaData=new Float32Array(512*4);
     for(let i=0;i<512;i++){const angle=i/511;let lo=0,hi=1;for(let j=0;j<40;j++){const t=(lo+hi)/2;if(t+.7/(2*Math.PI)*Math.sin(2*Math.PI*t)>angle)hi=t;else lo=t;}thetaData[i*4]=(lo+hi)/2;}
@@ -781,7 +997,7 @@
     const profileCache=new Map(),spectrumCache=new Map(),gpuJobs=[];
     let glowLevels=[],accumulationTargets=[],accumulationIndex=0,displayKey="",glowKey="",progressiveKey="",progressiveSamples=0;
     let skyTargets={},skyKey="",skyDeferred=false,skyLit=false,traceJitter=[0,0],skyNoiseTexture=null,skyInteractiveMs=null,traceYaw=0,skyTurn=0;
-    let skyCameraExtent,skyKillingEnergy;
+    let skyCameraExtent,skyKillingEnergy,visibleSkySpectrum,contextBasis;
     let refineTarget=null,refineValid=false,taaTargets=[],taaIndex=0,taaValid=false,taaFrame=0,volumeFence=null;
     let diagnosticRequested=false,diagnosticTimer=0,lastDiagnosticAt=-Infinity,budgetLevel=BUDGET_SCALES.length-1,gpuBudgetMs=null,gpuBudgetAt=0,gpuBudgetSamples=0,budgetSamplesUsed=0,budgetRegime="";
     // Scientific oracles keep their deterministic center ray unless they opt
@@ -797,7 +1013,7 @@
     // readback stays the complete single-ray result unless a check opts in.
     const deferSky=verification.deferSky===true||Object.keys(verification).length===0;
     const volumeBackpressure=Object.keys(verification).length===0||verification.volumeBackpressure===true;
-    Object.assign(metrics,{refineBuilds:0,refineWidth:0,refineHeight:0,taaFrames:0,composites:0,glowBuilds:0,diagnosticReadbacks:0,progressiveSamples:0,progressiveTarget:1,progressiveRaySamples:0,skyBuilds:0,skyDeferred:false,skyLit:false,skyTurn:0,turnReuses:0,budgetLevel,budgetTimingSource:"pending"});
+    Object.assign(metrics,{refineBuilds:0,liveRefineBuilds:0,refineWidth:0,refineHeight:0,taaFrames:0,composites:0,glowBuilds:0,diagnosticReadbacks:0,progressiveSamples:0,progressiveTarget:1,progressiveRaySamples:0,skyBuilds:0,skyDeferred:false,skyLit:false,skyTurn:0,turnReuses:0,budgetLevel,budgetTimingSource:"pending"});
     metrics.timingSource=gpuTimer?"gpu-query-pending":"cpu-submission";metrics.traceTimingSource=metrics.timingSource;metrics.compositeTimingSource=metrics.timingSource;metrics.endToEndTimingSource="cpu-submission";metrics.timingSamples=[];metrics.renderVersion=0;metrics.diagnosticPending=false;metrics.modelBuilds=0;metrics.profileBuilds=0;metrics.observerBuilds=0;metrics.spectrumBuilds=0;
     // The optional verification argument is local to a test renderer. Product
     // configuration never gains accuracy, camera, emissivity or oracle switches.
@@ -813,10 +1029,17 @@
         if(Number.isFinite(verification.skyRadius))cachedModel={...cachedModel,skyRadius:verification.skyRadius};
       }return cachedModel;
     }
-    // Defer where the sky is attenuated by one intensity factor: the gray
-    // scalar kernel and empty space. Polarized transfer and the Stokes
-    // displays keep their in-loop background.
-    function defersSky(m){return deferSky&&state.display==="intensity"&&((m.flow==="thermal"&&!verification.forceFullThermal)||m.flow==="vacuum");}
+    function opticalBackdrop(){return state.band==="radio"||state.band==="xray";}
+    function showGalaxy(){
+      return verification.skyEnabled!==false&&state.galaxy!==false&&state.display!=="accuracy"&&state.display!=="circular";
+    }
+    function defersSky(m){
+      if(!deferSky)return false;
+      // The optical backdrop is separate from the actual instrument band.
+      // Circular polarization and diagnostic maps keep their own legends.
+      if(opticalBackdrop())return state.display==="intensity"||state.display==="linear";
+      return state.display==="intensity"&&((m.flow==="thermal"&&!verification.forceFullThermal)||m.flow==="vacuum");
+    }
     function observer(m,yaw=(state.yaw||0)+(state.drift||0)){
       const key=[modelKey,state.tilt,state.viewZoom??state.zoom,state.flightRadius,state.observer,state.look,yaw].join(":");
       if(key!==cameraKey){cameraKey=key;cachedCamera=A.camera({...state,yaw,drift:0},m);metrics.observerBuilds++;}return cachedCamera;
@@ -824,6 +1047,26 @@
     function discardFluidTextures(){
       for(const t of fluidTextures)if(t!==empty){gl.deleteTexture(t);textures.delete(t);}
       fluidTextures=[empty,empty,empty];metrics.registeredTextures=textures.size;
+    }
+    async function requestTurbulence(){
+      metrics.turbulenceStatus="loading";
+      try{
+        const data=await P.loadTurbulence();
+        if(disposed)return;
+        gl.bindTexture(gl.TEXTURE_3D,turbulenceTexture);
+        gl.texImage3D(gl.TEXTURE_3D,0,gl.RG8,data.width,data.height,data.depth,0,gl.RG,gl.UNSIGNED_BYTE,data.bytes);
+        if(gl.getError()!==gl.NO_ERROR)throw new Error("MRI volume upload failed");
+        metrics.turbulenceStatus="ready";
+      }catch(error){
+        if(disposed)return;
+        metrics.turbulenceStatus="error";
+        metrics.turbulenceError=error.message;
+      }
+      // A paused image may already have finished refining the smooth base.
+      // Invalidate that image only if this source is still being viewed.
+      if(A.scenes[state.scene].diskTemperature){
+        geometryKey="";taaValid=false;onNeedsFrame();
+      }
     }
     function requestSimulation(m){
       const dataset=m.dataset||"grmhd-torus";
@@ -972,29 +1215,48 @@
       let sky=skyTargets[kind];if(sky?.width!==width||sky?.height!==height){deleteTarget(sky);sky=skyTargets[kind]=createTarget(width,height,1,gl.RGBA16F);}
       skyNoiseTexture??=bakeSkyNoise();
       const p=skyProgram,started=performance.now();gl.bindFramebuffer(gl.FRAMEBUFFER,sky.fbo);gl.viewport(0,0,width,height);gl.useProgram(p.p);
-      sampler(p,"uSkyMap",1,skyMapImage());sampler(p,"uSpectrum",2,spectrumTexture);
+      // Creating the LUT binds the active 2D unit, so allocate it before
+      // assigning the foreground and status samplers on the first band change.
+      if(opticalBackdrop())visibleSkySpectrum??=texture(768,1,A.spectralTable("visible",6500).data);
+      gl.uniform1i(p.u.uOuterContext,contextBasis?1:0);
+      if(contextBasis)gl.uniformMatrix3fv(p.u.uContextBasis,false,contextBasis);
+      sampler(p,"uStatus",4,target.images[2]);sampler(p,"uForeground",5,displayImages()[0]);
+      sampler(p,"uSkyMap",1,skyMapImage());sampler(p,"uSpectrum",2,opticalBackdrop()?visibleSkySpectrum:spectrumTexture);
       gl.activeTexture(gl.TEXTURE3);gl.bindTexture(gl.TEXTURE_CUBE_MAP,skyNoiseTexture);gl.uniform1i(p.u.uSkyNoise,3);
       // Refined maps are traced on pixel centres. A single trace carries its own
       // jitter; an accumulated map carries the mean of the static pattern.
       let offset=traceJitter;
       if(accumulated()){offset=[0,0];for(let i=0;i<progressiveSamples;i++){offset[0]+=STATIC_JITTER[i][0]/progressiveSamples;offset[1]+=STATIC_JITTER[i][1]/progressiveSamples;}}
       gl.uniform2fv(p.u.uCameraExtent,skyCameraExtent);gl.uniform4fv(p.u.uKillingEnergy,skyKillingEnergy);
+      if(p.u.uStarScale!=null)gl.uniform1f(p.u.uStarScale,sceneModel().starScale??.32);
       gl.uniform2f(p.u.uOffset,refineValid?0:offset[0]/target.width,refineValid?0:offset[1]/target.height);gl.uniform2f(p.u.uTurn,Math.cos(skyTurn),Math.sin(skyTurn));gl.uniform1f(p.u.uFootprint,verification.starFootprint===false?0:1);
       const query=startTiming();gl.drawArrays(gl.TRIANGLES,0,6);finishTiming(query,"sky",performance.now()-started,{interactive:!quality,regime:budgetRegime});skyKey=key;metrics.skyBuilds++;metrics.skyWidth=width;metrics.skyHeight=height;return sky.images[0];
     }
-    function halton(index,base){let f=1,r=0;while(index>0){f/=base;r+=f*(index%base);index=Math.floor(index/base);}return r;}
-    function taaJitter(){const i=taaFrame++%8+1;return [(halton(i,2)-.5)*.9,(halton(i,3)-.5)*.9];}
-    function resolveTemporal(){
-      if(!taaTargets.length||taaTargets[0].width!==target.width||taaTargets[0].height!==target.height){taaTargets.forEach(deleteTarget);taaTargets=[createTarget(target.width,target.height,1),createTarget(target.width,target.height,1)];taaValid=false;}
+    // Eight balanced strata cover both axes without a biased mean offset.
+    const phases=[[1,-3],[-1,3],[5,1],[-3,-5],[-5,5],[-7,-1],[3,7],[7,-7]].map(pair=>pair.map(v=>v/16));
+    function resolveTemporal(size,sameView){
+      // Cap the two half-float targets at about 20 MB total. Native output
+      // size is an upper bound, including small screens and fractional DPR.
+      const scale=Math.min(3,size.width/target.width,size.height/target.height,Math.sqrt(1250000/metrics.raySamples));
+      const width=Math.round(target.width*scale),height=Math.round(target.height*scale);
+      if(taaTargets[0]?.width!==width||taaTargets[0]?.height!==height){
+        taaTargets.forEach(deleteTarget);
+        taaTargets=[createTarget(width,height,1,gl.RGBA16F),createTarget(width,height,1,gl.RGBA16F)];
+        taaValid=false;
+      }
       const previous=taaTargets[taaIndex],p=resolveProgram;taaIndex=1-taaIndex;const next=taaTargets[taaIndex];
-      gl.bindFramebuffer(gl.FRAMEBUFFER,next.fbo);gl.viewport(0,0,target.width,target.height);gl.useProgram(p.p);
-      sampler(p,"uCurrent",0,target.images[0]);sampler(p,"uHistory",1,previous.images[0]);gl.uniform1i(p.u.uHasHistory,taaValid?1:0);gl.uniform1f(p.u.uBlend,.35);
-      gl.drawArrays(gl.TRIANGLES,0,6);taaValid=true;metrics.taaFrames++;
+      gl.bindFramebuffer(gl.FRAMEBUFFER,next.fbo);gl.viewport(0,0,width,height);gl.useProgram(p.p);
+      sampler(p,"uCurrent",0,target.images[0]);sampler(p,"uHistory",1,previous.images[0]);
+      const reuse=taaValid&&sameView;
+      gl.uniform1i(p.u.uHasHistory,reuse?1:0);gl.uniform2fv(p.u.uOffset,traceJitter);
+      gl.drawArrays(gl.TRIANGLES,0,6);taaValid=true;metrics.taaFrames++;metrics.taaWidth=width;metrics.taaHeight=height;
+      return reuse?previous.images[0]:null;
     }
     function refineEdges(size,quality){
       // Trace finer than the coarse grid only where an edge needs it. If the coarse
       // grid already nears the output resolution there is nothing to gain.
-      const scale=Math.min(2,size.width/target.width);if(scale<1.2){refineValid=false;return;}
+      const scale=Math.min(sceneModel().diskTemperature?3:2,size.width/target.width);
+      if(scale<1.2){refineValid=false;return;}
       const area=target.width*target.height*scale*scale,limit=scale*Math.min(1,Math.sqrt(4.2e6/area));
       render(size,quality,[0,0],{width:Math.round(target.width*limit),height:Math.round(target.height*limit)});
       refineValid=true;displayKey="";glowKey="";skyKey="";
@@ -1004,7 +1266,7 @@
     // the former two-ring kernel (.104 + .04).
     const GLOW_WEIGHTS=[.012,.024,.034,.03,.022,.013,.009];
     function updateGlow(size,image,stars){
-      const key=[renderVersion,skyTurn,skyLit?metrics.skyBuilds:0,size.width,size.height].join(":");if(key===glowKey)return;
+      const key=[renderVersion,skyTurn,stars?metrics.skyBuilds:0,size.width,size.height].join(":");if(key===glowKey)return;
       // The base is 540 lines tall at any output above that, so level texels
       // stay a fixed fraction of the frame height.
       const levels=[];let height=Math.max(8,Math.min(size.height,540)),width=Math.max(8,Math.round(height*size.width/size.height));
@@ -1121,7 +1383,8 @@
       if(!active||Number.isFinite(verification.rayBudget))return;
       if(regime!==budgetRegime){budgetRegime=regime;gpuBudgetMs=null;gpuBudgetSamples=0;budgetSamplesUsed=0;skyInteractiveMs=null;}
       if(gpuTimer&&gpuBudgetMs!==null&&performance.now()-gpuBudgetAt<1000){
-        ema=gpuBudgetMs*Math.max(1,metrics.raySamples)+(metrics.compositeMs||0)+(metrics.glowMs||0)+(skyLit?skyInteractiveMs??0:0);metrics.budgetTimingSource="gpu-query";
+        const reconstruction=taaValid?metrics.reconstructionMs??0:0;
+        ema=gpuBudgetMs*Math.max(1,metrics.raySamples)+reconstruction+(metrics.compositeMs||0)+(metrics.glowMs||0)+(skyLit?skyInteractiveMs??0:0);metrics.budgetTimingSource="gpu-query";
         if(gpuBudgetSamples-budgetSamplesUsed<3)return;budgetSamplesUsed=gpuBudgetSamples;
       }else{
         // Without a valid GPU timer, elapsed frame time is an explicitly named
@@ -1157,27 +1420,40 @@
     function render(size,quality,jitter=[0,0],refine=null,continuing=false){
       if(!refine&&!continuing)traceYaw=(state.yaw||0)+(state.drift||0);
       const started=performance.now(),m=sceneModel(),camera=observer(m,traceYaw);updateProfile(m);
-      const requested=state.density||160000,budget=verification.rayBudget??Math.min(quality?requested*2:Math.max(16000,requested*budgetScale),quality?650000:240000,size.width*size.height);
+      const requested=state.density||160000;
+      // The cold annulus keeps evolving after the camera stops. At the drag
+      // minimum its narrow lensed images break up, especially on throttled
+      // animation clocks. Respect lower user settings and trade cadence for
+      // detail only on the settled view. The GPU fence bounds the backlog.
+      const settledDisk=m.diskTemperature&&!state.interacting&&state.display==="intensity";
+      const minimum=settledDisk?Math.min(requested,128000):16000;
+      const budget=verification.rayBudget??Math.min(quality?requested*2:Math.max(minimum,requested*budgetScale),quality?650000:240000,size.width*size.height);
       const scalar=m.flow==="thermal"&&state.display==="intensity"&&!verification.forceFullThermal,p=scalar?scalarProgram:traceProgram,u=p.u;
       // Decided before the target is sized: only a deferred sky allocates the
-      if(!refine){skyDeferred=defersSky(m);skyLit=skyDeferred&&verification.skyEnabled!==false&&(state.band==="visible"||state.band==="bolometric");metrics.skyDeferred=skyDeferred;metrics.skyLit=skyLit;}
+      if(!refine){skyDeferred=defersSky(m);metrics.skyDeferred=skyDeferred;}
       const aspect=size.width/size.height,height=Math.max(32,Math.floor(Math.sqrt(budget/aspect))),width=Math.max(32,Math.floor(height*aspect));if(!refine){ensureTarget(width,height);renderVersion++;metrics.renderVersion=renderVersion;metrics.diagnosticCurrent=false;refineValid=false;}
       const outWidth=refine?refine.width:width,outHeight=refine?refine.height:height;
-      gl.bindFramebuffer(gl.FRAMEBUFFER,(refine?ensureRefineTarget(outWidth,outHeight):target).fbo);gl.viewport(0,0,outWidth,outHeight);gl.useProgram(p.p);
+      const output=refine?.liveTarget??(refine?ensureRefineTarget(outWidth,outHeight):target);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,output.fbo);gl.viewport(0,0,outWidth,outHeight);gl.useProgram(p.p);
       gl.uniform3fv(u.uOrigin,camera.position);gl.uniform4fv(u.uObserver,camera.u);gl.uniform4fv(u.uRight,camera.basis[0]);gl.uniform4fv(u.uUp,camera.basis[1]);gl.uniform4fv(u.uForward,camera.basis[2]);
       const lens=(Number.isFinite(state.flightLens)?Math.min(size.width,size.height)*.028*state.flightLens/camera.r:size.scale)*(camera.framingScale??1);
-      if(skyLit&&!refine&&!continuing){
+      if(skyDeferred&&!refine&&!continuing){
         // The time covector on the three screen axes and the past-pointing
         // observer determines every pixel's p_t. An axial turn preserves it.
         skyKillingEnergy=[...camera.basis.map(axis=>R.lower(axis,camera.g)[3]),-R.lower(camera.u,camera.g)[3]];
         skyCameraExtent=[size.width/(lens*camera.r),size.height/(lens*camera.r)];
+        // Use the same 80 r_g reference framing as the thin-disk camera.
+        const scales=[size.width/(80*lens),size.height/(80*lens),1];
+        contextBasis=m.flow==="thermal"&&!m.diskOuterRadius&&camera.r>=80
+          ?camera.basis.flatMap((axis,i)=>axis.slice(0,3).map(x=>x*scales[i]))
+          :null;
       }
       // One output pixel spans 1/(lens*r) radians of view, so this converts the
       // drift's screen-space tolerance into an azimuth quantum. A fixed angle
       // instead would lurch by a large fraction of the viewport at wide framing.
       driftStep=DRIFT_RETRACE_PIXELS*(size.dpr||1)/(lens*Math.max(1e-6,camera.r));
       gl.uniform2f(u.uExtent,size.width/lens,size.height/lens);gl.uniform2f(u.uConstants,profile.constants.energy,profile.constants.angularMomentum);
-      gl.uniform2f(u.uJitter,jitter[0]/outWidth,jitter[1]/outHeight);
+      gl.uniform2f(u.uJitter,jitter[0]/width,jitter[1]/height);
       // The observation event's KS time shifts the retarded fluid time.  The
       // renderer never extrapolates beyond the newest complete solver snapshot.
       const observationTime=A.observationTime(state,m,camera),availableTime=metrics.latestSimulationTime??metrics.historyEndTime,simulationTime=m.recorded?Math.min(observationTime,availableTime):observationTime,rhoUnit=simulation?m.massRate/(simulation.metadata.accretionRateCode*m.rg*m.rg*A.constants.c)*.001:0;
@@ -1188,26 +1464,38 @@
       gl.uniform1i(u.uBand,["visible","xray","radio","bolometric"].indexOf(state.band));if(u.uPolarization!=null)gl.uniform1i(u.uPolarization,m.recorded||state.display!=="intensity"?1:0);
       const planar=m.flow==="grmhd3d"&&m.spin===0&&m.charge===0&&!verification.forceTransportODE;
       gl.uniform1i(u.uPlaneTransport,planar?1:0);metrics.screenTransport=planar?"schwarzschild-plane":"connection-ode";
-      // Deep interior orbital observers expose low-Killing-energy escape rays.
-      // Complete those longer affine paths with more steps, without relaxing
-      // integration tolerances or treating unfinished rays as captured.
-      const normalSteps=quality?2048:1200,raySteps=m.orbit&&camera.r<m.horizon?4096:normalSteps;
-      gl.uniform1i(u.uMaxSteps,verification.maxSteps??raySteps);gl.uniform1i(u.uHotspot,state.scene==="hotspot"?1:0);gl.uniform1i(u.uSkyEnabled,verification.skyEnabled===false?0:1);gl.uniform1i(u.uDiskStructure,m.diskStructure?1:0);
+      // High-spin grazing rays can follow the cold disc across many fine
+      // in-plane steps. Allow the same headroom as deep orbital escape rays
+      // without changing tolerance, early termination or diagnostic status.
+      const normalSteps=quality?2048:1200;
+      const raySteps=m.diskTemperature||(m.orbit&&camera.r<m.horizon)?4096:normalSteps;
+      gl.uniform1i(u.uMaxSteps,verification.maxSteps??raySteps);gl.uniform1i(u.uHotspot,state.scene==="hotspot"?1:0);gl.uniform1i(u.uSkyEnabled,skyDeferred||showGalaxy()?1:0);
+      if(u.uStarScale!=null)gl.uniform1f(u.uStarScale,m.starScale??.32);
+      const structured=m.diskStructure&&(!m.diskTemperature||metrics.turbulenceStatus==="ready");
+      gl.uniform1i(u.uDiskStructure,structured?1:0);gl.uniform1i(u.uResidualDisk,m.diskTemperature?1:0);
+      gl.activeTexture(gl.TEXTURE10);gl.bindTexture(gl.TEXTURE_3D,turbulenceTexture);gl.uniform1i(u.uTurbulence,10);
       const metadata=simulation?.metadata;
       gl.uniform1i(u.uAzimuthalCount,metadata?.resolution[2]??1);gl.uniform1f(u.uRadialCount,metadata?.resolution[0]??64);gl.uniform1f(u.uPolarCount,metadata?.resolution[1]??64);
       gl.uniform1f(u.uPolarMinimum,metadata?.polarMinimum??0);gl.uniform1f(u.uPolarSpan,metadata?((metadata.polarMaximum??Math.PI)-(metadata.polarMinimum??0)):Math.PI);gl.uniform1f(u.uPhiMinimum,metadata?.phiMinimum??0);
       gl.uniform1f(u.uGasGamma,metadata?.adiabaticIndex??5/3);gl.uniform1f(u.uAtmosMinimum,metadata?.densityFloor?.constant??0);gl.uniform1f(u.uAtmosCoefficient,metadata?.densityFloor?.coefficient??1e-7);gl.uniform1f(u.uAtmosPower,metadata?.densityFloor?.power??-1.5);
       if(u.uTimes!=null){const frames=fluidFrameUniforms();if(metadata)gl.uniform2f(u.uGrid,metadata.radialStart,metadata.radialStep);else{frames.times[0]=0;frames.layers[0]=0;gl.uniform2f(u.uGrid,0,1);}gl.uniform1fv(u.uTimes,frames.times);if(u.uLayers)gl.uniform1iv(u.uLayers,frames.layers);gl.uniform1i(u.uFrameCount,frames.count);}
       sampler(p,"uDisk",0,diskTexture);sampler(p,"uSpectrum",1,spectrumTexture);sampler(p,"uBessel",2,besselTexture);sampler(p,"uTheta",3,thetaTexture);["uFluid","uVelocity","uMagnetic"].forEach((name,i)=>sampler(p,name,4+i,fluidTextures[i],true));
-      if(u.uRefine!=null)gl.uniform1i(u.uRefine,refine?1:0);if(u.uDeferSky!=null)gl.uniform1i(u.uDeferSky,skyDeferred?1:0);
+      // 0 writes the science buffers, 1 builds the settled image, and 2
+      // overwrites only the capture strip of the current temporal target.
+      const refinementMode=refine?.liveTarget?2:Number(Boolean(refine));
+      if(u.uRefine!=null)gl.uniform1i(u.uRefine,refinementMode);if(u.uDeferSky!=null)gl.uniform1i(u.uDeferSky,skyDeferred?1:0);
       sampler(p,"uCoarseSky",9,refine&&skyDeferred?skyMapImage():diskTexture);
       // WebGL checks active samplers even when uRefine disables their branch.
       // Ordinary traces use a lookup texture so a previous refinement cannot
       // leave the coarse framebuffer sampling its own attachments.
-      sampler(p,"uCoarseImage",7,refine?baseImages()[0]:diskTexture);sampler(p,"uCoarseDiagnostic",8,refine?target.images[2]:diskTexture);
+      sampler(p,"uCoarseImage",7,refine?.history??(refine?baseImages()[0]:diskTexture));sampler(p,"uCoarseDiagnostic",8,refine?target.images[2]:diskTexture);
       if(refine){
+        gl.uniform1f(u.uRimPhase,refine.history?phases[taaFrame%phases.length][0]:0);
+        gl.uniform2f(u.uFineTexel,1/outWidth,1/outHeight);
         gl.uniform1f(u.uEdgeFloor,.004/(A.scenes[state.scene]?.displayGain||1));
-        gl.drawArrays(gl.TRIANGLES,0,6);metrics.refineBuilds++;metrics.refineWidth=outWidth;metrics.refineHeight=outHeight;return;
+        gl.drawArrays(gl.TRIANGLES,0,6);
+        if(refine.liveTarget){metrics.liveRefineBuilds++;return;}
+        metrics.refineBuilds++;metrics.refineWidth=outWidth;metrics.refineHeight=outHeight;return;
       }
       const query=startTiming();gl.drawArrays(gl.TRIANGLES,0,6);finishTiming(query,"trace",performance.now()-started,{interactive:!quality,regime:state.scene+":"+scalar,rays:width*height});
       metrics.geodesicBuilds++;metrics.traceWidth=width;metrics.traceHeight=height;metrics.raySamples=width*height;metrics.traceQuality=quality?"refined":"interactive";metrics.transferMode=scalar?"scalar-intensity":"full-stokes";metrics.geodesicStepper=verification.forceUnseededBS?"bs32-unseeded":"bs32-fsal";
@@ -1219,12 +1507,14 @@
     function draw(size,seconds=0){
       if(disposed||document.hidden)return;
       const currentModel=sceneModel();
-      // A dense 3D ray can cost far more than one display refresh. Retain only
+      if(currentModel.diskTemperature&&metrics.turbulenceStatus==="idle")requestTurbulence();
+      // A volume frame can cost more than one display refresh. Retain only
       // one submitted volume frame; camera/UI state keeps advancing and the
       // next draw samples its newest event after this fence completes. Without
       // this bound, eased zoom queues hundreds of obsolete traces before GPU
       // timing can adapt, eventually exhausting the driver's work queue.
-      if(volumeBackpressure&&currentModel.flow==="grmhd3d"&&volumeFence)return;
+      const limitQueue=volumeBackpressure&&(currentModel.flow==="grmhd3d"||currentModel.diskTemperature);
+      if(limitQueue&&volumeFence)return;
       frameCounter++;const started=performance.now(),duration=lastWall===null?0:started-lastWall;lastWall=started;
       if(currentModel.flow==="grmhd"&&simulation&&continuation){
         const solverActive=!state.paused&&!document.hidden;
@@ -1241,8 +1531,13 @@
       // the sky, so a turn only rotates the deferred escape map in the composite
       // (quantized to one output pixel) instead of retracing.
       const evolving=currentModel.recorded||state.scene==="hotspot"||Boolean(currentModel.diskStructure);
-      const turnable=!evolving&&defersSky(currentModel),yaw=(state.yaw||0)+(state.drift||0);
-      const azimuth=turnable?"turn":Math.round(yaw/Math.max(1e-9,driftStep)),key=[state.scene,state.model,state.spin,state.charge,state.tilt,state.viewZoom,state.flightRadius,state.flightLens,azimuth,state.band,state.observer,state.look,state.display,state.density,size.width,size.height,size.scale].join(":");
+      // Keep the escape map when the backdrop is hidden so toggling it can
+      // reuse settled rays. Only an in-loop sky changes the transfer input.
+      const separateSky=defersSky(currentModel);
+      skyLit=separateSky&&showGalaxy();
+      metrics.skyLit=skyLit;
+      const turnable=!evolving&&separateSky,yaw=(state.yaw||0)+(state.drift||0);
+      const azimuth=turnable?"turn":Math.round(yaw/Math.max(1e-9,driftStep)),key=[state.scene,state.model,state.spin,state.charge,state.tilt,state.viewZoom,state.flightRadius,state.flightLens,azimuth,state.band,state.observer,state.look,state.display,!separateSky&&showGalaxy(),state.density,size.width,size.height,size.scale].join(":");
       const changed=key!==geometryKey,active=Boolean(state.interacting||(evolving&&!state.paused));
       if(changed){geometryKey=key;refinementDue=Boolean(state.paused&&!state.interacting);clearTimeout(timer);if(!active&&!state.paused)timer=setTimeout(()=>{refinementDue=true;onNeedsFrame();},180);}
       // Settling a drag, pausing playback and switching the budget can change
@@ -1261,9 +1556,19 @@
       const retrace=!kept&&(changed||(evolving&&lastTime!==state.time)||quality!==refined||!target||sampleKey!==progressiveKey);
       if(retrace){
         progressiveSamples=0;metrics.progressiveRaySamples=0;
-        const jitter=goal>1?STATIC_JITTER[0]:temporal?taaJitter():(verification.sampleJitter||[0,0]);
+        const jitter=goal>1?STATIC_JITTER[0]:temporal?phases[taaFrame++%phases.length]:(verification.sampleJitter||[0,0]);
         render(size,quality,jitter);traceJitter=jitter;
-        if(temporal)resolveTemporal();else taaValid=false;
+        if(temporal){
+          // Charge the extra display work to GPU frame time separately
+          // from the cost per physical ray, including the live edge pass.
+          const begin=performance.now(),query=startTiming();
+          const history=resolveTemporal(size,!changed);
+          const liveTarget=taaTargets[taaIndex];
+          if(currentModel.diskTemperature&&!verification.skipRefine&&liveTarget.width>target.width*1.2){
+            render(size,false,jitter,{width:liveTarget.width,height:liveTarget.height,liveTarget,history});
+          }
+          finishTiming(query,"reconstruction",performance.now()-begin);
+        }else taaValid=false;
         progressiveKey=sampleKey;metrics.progressiveTarget=goal;
         if(goal>1)accumulateSample();progressiveSamples=1;
         lastTime=state.time;refined=quality;
@@ -1282,24 +1587,27 @@
       // still has an interactive pixel budget. At release rebuild the sky and
       // its bloom even when the final azimuth matches the last drag event.
       const fullSizeSky=skyLit&&refined&&!state.interacting;
-      const nextDisplayKey=[renderVersion,skyTurn,fullSizeSky&&size.width*size.height>1e6,state.exposure,state.band,state.display,size.width,size.height].join(":");
+      const nextDisplayKey=[renderVersion,skyLit,skyTurn,fullSizeSky&&size.width*size.height>1e6,state.exposure,state.band,state.display,size.width,size.height].join(":");
       metrics.frameMs=ema;metrics.budgetScale=budgetScale;
       if(nextDisplayKey===displayKey)return;
       // Both resolutions share the same disk sampling path. Scaling the sky
       // on a horizontal drag must never resample or quantize the disk rim.
       const images=displayImages(),stars=skyLit?renderSky(size,fullSizeSky):null;
-      updateGlow(size,images[0],stars);
+      const backdrop=opticalBackdrop();
+      updateGlow(size,images[0],backdrop?null:stars);
       const compositeStarted=performance.now();gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,size.width,size.height);gl.useProgram(displayProgram.p);
       sampler(displayProgram,"uImage",0,images[0]);sampler(displayProgram,"uStokes",1,images[1]);sampler(displayProgram,"uDiagnostic",2,target.images[2]);sampler(displayProgram,"uGlow",3,glowImage());
+      gl.uniform1f(displayProgram.u.uEdgeRadius,taaValid||refineValid?1.35:0);
       if(stars)sampler(displayProgram,"uStars",4,stars);else gl.uniform1i(displayProgram.u.uStars,0);
-      gl.uniform1i(displayProgram.u.uAddStars,stars?1:0);
+      gl.uniform1i(displayProgram.u.uAddStars,stars?1+Number(backdrop):0);
+      gl.uniform1f(displayProgram.u.uSkyExposure,state.exposure||1);
       const displayGain=A.scenes[state.scene]?.displayGain||1;
       // Exposure only composites existing float buffers and never rebuilds the
       // model, disk/spectrum table, observer or geodesics.
       gl.uniform2f(displayProgram.u.uOutput,size.width,size.height);gl.uniform1i(displayProgram.u.uDither,enhanced?1:0);gl.uniform1f(displayProgram.u.uExposure,(state.exposure||1)*displayGain);
       gl.uniform1i(displayProgram.u.uBand,["visible","xray","radio","bolometric"].indexOf(state.band));gl.uniform1i(displayProgram.u.uDisplay,["intensity","linear","circular","accuracy"].indexOf(state.display));const query=startTiming();gl.drawArrays(gl.TRIANGLES,0,6);finishTiming(query,"composite",performance.now()-compositeStarted);
       if(!verification.disableTimers){const fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);enqueueJob({kind:"endToEnd",fence,start:started,version:renderVersion,frame:frameCounter});gl.flush();}else timing("endToEnd",performance.now()-started,"cpu-submission",renderVersion,frameCounter);
-      if(volumeBackpressure&&currentModel.flow==="grmhd3d"){
+      if(limitQueue){
         volumeFence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);metrics.volumeGpuBusy=true;gl.flush();
         if(!gpuPollTimer)gpuPollTimer=setTimeout(pollGpuJobs,8);
       }

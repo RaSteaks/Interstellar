@@ -18,6 +18,7 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
   gpu.on('pageerror',e=>report.errors.push(e.message));
   await gpu.goto(base+'/checks/physical-browser.html');await gpu.waitForFunction(()=>window.result);
   for(const options of [
+   {scene:'afterglow',observer:'infall'},{scene:'afterglow',spin:.998,observer:'infall',verification:{rayBudget:16384,mediumStep:.225}},
    {scene:'quasar'},{scene:'stellar'},{scene:'stellar',display:'linear'},{scene:'plunge',band:'bolometric',display:'linear'},{scene:'quasar',band:'radio',display:'linear'},{scene:'m87',display:'linear'},{scene:'sgrA',display:'circular'},{scene:'jet'},
    {scene:'retrograde'},{scene:'extreme'},{scene:'charged'},{scene:'charged',model:'reissner',spin:0,charge:.8},{scene:'quasar',model:'schwarzschild',spin:0},{scene:'isolated'},
    {scene:'quasar',observer:'infall',viewZoom:12},{scene:'isolated',observer:'infall',viewZoom:12},{scene:'hotspot',time:8}
@@ -29,6 +30,56 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
    if(['m87','sgrA','jet'].includes(options.scene)){assert.equal(result.dataStatus,'ready');assert.ok(result.polarizationMaximum>.01);}
    if(options.viewZoom===12)assert.ok(result.observerDistance<(await gpu.evaluate(()=>BlackHoleAstrophysics.model(caseState))).horizon);
    report.gpu.push(result);console.log('GPU PASS',options.scene,options.viewZoom||1,result.raySamples);
+  }
+  // Use untonemapped Stokes I without stars. The foreground and both arcs
+  // must be lit by the disc itself, separated by two dark regions.
+  const afterglow=await gpu.evaluate(async()=>{
+   const options={scene:'afterglow',observer:'infall',verification:{skyEnabled:false,rayBudget:16384}};
+   const loaded=await runPhysicalCase(options);
+   if(loaded.turbulenceStatus!=='ready')throw Error('The optical disk is missing its native MRI samples');
+   const image=currentEngine.readback(),w=image.width,h=image.height;
+   const column=Array.from({length:h},(_,y)=>image.stokes[(y*w+Math.floor(w/2))*4]);
+   const peak=(low,high)=>Math.max(...column.slice(Math.round(h*low),Math.round(h*high)));
+   const difference=other=>{
+    let flux=0,delta=0;
+    for(let i=0;i<image.stokes.length;i+=4){
+     flux+=image.stokes[i];delta+=Math.abs(image.stokes[i]-other.stokes[i]);
+    }
+    return delta/flux;
+   };
+   caseState.time=2;
+   currentEngine.draw({width:640,height:400,scale:400*.028},0);
+   const change=difference(currentEngine.readback());
+   await runPhysicalCase({...options,verification:{...options.verification,forceFullThermal:true}});
+   return {lower:peak(0,.32),foreground:peak(.4,.52),upper:peak(.68,1),gap:Math.max(peak(.34,.38),peak(.55,.6)),change,scalarError:difference(currentEngine.readback())};
+  });
+  assert.ok(Math.min(afterglow.lower,afterglow.foreground,afterglow.upper)>afterglow.gap+.001,JSON.stringify(afterglow));
+  assert.ok(afterglow.change>.01&&afterglow.scalarError<.001,JSON.stringify(afterglow));
+  report.afterglow=afterglow;
+  // Verify both kinds of background: light on escaped rays, and the
+  // separate optical reference in otherwise dark non-visible bands.
+  report.galaxy=[];
+  for(const scene of ['afterglow','quasar','isolated','stellar','m87']){
+   const comparison=await gpu.evaluate(async scene=>{
+    const size={width:640,height:400,scale:400*.028};
+    await runPhysicalCase({scene,observer:'infall',verification:{deferSky:true,rayBudget:16384}});
+    const gl=document.getElementById('cosmos').getContext('webgl2');
+    const pixels=enabled=>{
+     caseState.galaxy=enabled;currentEngine.draw(size,0);
+     const data=new Uint8Array(size.width*size.height*4);
+     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+     gl.readPixels(0,0,size.width,size.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+     return data;
+    };
+    const before=currentEngine.metrics.geodesicBuilds,raw=currentEngine.readback();
+    const dark=pixels(false),lit=pixels(true),restored=currentEngine.readback();
+    let changed=0;
+    for(let i=0;i<lit.length;i+=4)if(lit[i]+lit[i+1]+lit[i+2]>dark[i]+dark[i+1]+dark[i+2]+9)changed++;
+    return {scene,changed,retraces:currentEngine.metrics.geodesicBuilds-before,
+     unchanged:['radiance','stokes'].every(k=>raw[k].every((value,i)=>value===restored[k][i])),glError:gl.getError()};
+   },scene);
+   assert.ok(comparison.changed>25&&comparison.retraces===0&&comparison.unchanged&&comparison.glError===0,JSON.stringify(comparison));
+   report.galaxy.push(comparison);
   }
   const frequency=await gpu.evaluate(()=>probeSkyFrequency());
   for(const c of frequency.cases){
@@ -114,21 +165,47 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
   // check covers the same keyboard/focus path as a person using the panel.
   const openGroup=async id=>{const group=page.locator(`#${id}`);if(await group.getAttribute('open')===null)await group.locator('summary').click();};
   let obs=await observe();assert.equal(obs.render.mode,'webgl2-volume-grrt');assert.equal(obs.controlsExpanded,false);assert.equal(obs.paused,true);
-  assert.equal(obs.tilt,8);assert.equal(obs.presetCustomized,false);assert.equal(obs.computationalRadius,8192);assert.equal(obs.initialObserverDistance,8192);
+  assert.equal(obs.scene,'afterglow');assert.equal(obs.tilt,4);assert.equal(obs.presetCustomized,false);
+  assert.equal(obs.computationalRadius,20);assert.equal(obs.initialObserverDistance,80);
+  await page.waitForFunction(()=>observationTools.get_observation.execute({}).render.turbulenceStatus==='ready');
+  assert.equal(obs.galaxy,true);
+  assert.equal(await page.locator('#flight-status').isVisible(),false);
   assert.equal(await page.locator('#controls button').first().isVisible(),false);
+  // The original extended disc still reaches the observer and obscures the
+  // edge-on view. Exercise it independently of the new finite annulus.
+  obs=await configure({scene:'quasar'});
+  assert.equal(obs.tilt,8);assert.equal(obs.presetCustomized,false);assert.equal(obs.computationalRadius,8192);assert.equal(obs.initialObserverDistance,8192);
+  // Check the marker's painted position, not just the angle in application state.
+  const dialOffset=()=>page.locator('.dial-index').evaluate(index=>{
+   const mark=index.getBoundingClientRect(),dial=index.ownerSVGElement.getBoundingClientRect();
+   return (mark.left+mark.right-dial.left-dial.right)/2;
+  });
+  assert.ok(await dialOffset()>1,'Positive elevation should point right of centre');
   await configure({tilt:0});
   await page.waitForFunction(()=>observationTools.get_observation.execute({}).render.progressiveSamples===4&&document.querySelector('#flight-status').textContent.includes('内盘'));
+  assert.ok(Math.abs(await dialOffset())<1,'Edge-on view should centre the dial');
   assert.equal(await page.locator('#flight-status').isVisible(),true);
   await page.screenshot({path:path.join(output,'quasar-edge-on.png')});
   await configure({tilt:8});await page.waitForFunction(()=>document.querySelector('#flight-status').hidden);
   await page.locator('.control-toggle').click();assert.equal(await page.locator('#scene-choice').isVisible(),true);
+  await page.getByRole('button',{name:'快捷键与手势'}).click();
+  assert.ok(await page.getByRole('dialog').isVisible());
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getByRole('dialog').isVisible(),false);
+  assert.equal((await observe()).controlsExpanded,true,'Closing help must leave controls open');
   // Visibility must follow the native hidden attribute, not just its DOM value.
   assert.equal(await page.locator('#solver-readout').isVisible(),false);
   assert.equal(await page.locator('#solver-readout').evaluate(e=>e.getBoundingClientRect().height),0);
   assert.equal(await page.locator('#physics-group').getAttribute('open'),'');assert.equal(await page.locator('#imaging-group').getAttribute('open'),null);assert.equal(await page.locator('#camera-group').getAttribute('open'),null);assert.equal(await page.locator('#model-group').getAttribute('open'),null);
   // Toggling an inner disclosure must never close the outer panel or change
   // the observation expansion state exposed through WebMCP.
-  await page.locator('#imaging-group > summary').click();assert.equal((await observe()).controlsExpanded,true);await page.locator('#imaging-group > summary').click();
+  await page.locator('#imaging-group > summary').click();assert.equal((await observe()).controlsExpanded,true);
+  // Fill the panel so a miscounted header offset would push its last row
+  // outside the viewport, even when the shorter initial group fits.
+  const footer=await page.locator('.panel-actions').boundingBox();
+  assert.ok(footer.y+footer.height<=page.viewportSize().height,'Desktop feedback row falls below the viewport');
+  report.ui.push({name:'angle dial, help dialog and visible desktop footer',footer});
+  await page.locator('#imaging-group > summary').click();
   // Actual effective parameters own customization. Display-only/camera changes
   // cannot make the preset appear modified; returning physics clears it.
   await configure({exposure:1.2,zoom:1.1,display:'accuracy',density:16000});assert.equal((await observe()).presetCustomized,false);
@@ -181,7 +258,7 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
   await configure({spin:.7,paused:false});await page.locator('#restore-preset').click();assert.equal((await observe()).paused,false);await configure({paused:true});
   await page.locator('#reset').click();obs=await observe();assert.equal(obs.tilt,8);assert.equal(obs.presetCustomized,false);assert.equal(obs.paused,true);
   await page.locator('.control-toggle').click();await page.screenshot({path:path.join(output,'thermal-default-0.png')});await page.locator('.control-toggle').click();
-  report.ui.push({name:'native presets; modify, revert, restore; effective parameters; preserved playback; startup/reset at 8°',computationalRadius:obs.computationalRadius,initialObserverDistance:obs.initialObserverDistance});
+  report.ui.push({name:'native presets; modify, revert, restore; effective parameters; preserved playback; quasar reset at 8°',computationalRadius:obs.computationalRadius,initialObserverDistance:obs.initialObserverDistance});
   // A drag on the image keeps the panel open so a setting can be compared from
   // any angle; a stationary click closes it. Reset then restores only the camera.
   const stage=await page.locator('#cosmos').boundingBox(),grab={x:stage.x+stage.width*.25,y:stage.y+stage.height*.5};
@@ -238,6 +315,18 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
   await page.locator('#controls').evaluate(element=>{element.scrollTop=element.scrollHeight;});const landscapeAction=await page.locator('#reset').boundingBox();assert.ok(landscapeAction.y>=0&&landscapeAction.y+landscapeAction.height<=390);await page.screenshot({path:path.join(output,'short-landscape.png')});await page.keyboard.press('Escape');assert.equal((await observe()).controlsExpanded,false);report.ui.push({name:'short desktop panel keeps actions reachable',landscape,landscapeAction});
   await page.close();
 
+  const corrupted=await browser.newPage({viewport:{width:640,height:400},reducedMotion:'reduce'});
+  await corrupted.route('**/afterglow-mri.bin*',async route=>{
+   const response=await route.fetch(),data=await response.body();data[0]^=1;
+   await route.fulfill({response,body:data});
+  });
+  await corrupted.goto(base+'/dist/');
+  await corrupted.locator('#flight-status').filter({hasText:'平滑薄盘'}).waitFor({state:'visible'});
+  await corrupted.locator('.control-toggle').click();
+  await corrupted.locator('#scene-choice').selectOption('quasar');
+  await corrupted.locator('#flight-status').waitFor({state:'hidden'});
+  report.ui.push({name:'MRI integrity failure keeps a smooth thermal disk and permits switching scenes'});
+  await corrupted.close();
   const fallback=await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce'});await fallback.addInitScript(()=>{const original=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(kind,...args){return kind==='webgl2'?null:original.call(this,kind,...args);};});
   await fallback.goto(base+'/dist/');await fallback.waitForTimeout(350);assert.equal(await fallback.locator('#scene-choice').isDisabled(),true);assert.equal(await fallback.locator('#fall').isDisabled(),true);assert.match(await fallback.locator('#render-state').textContent(),/兼容/);
   await fallback.locator('.control-toggle').click();assert.equal(await fallback.locator('#tilt-value').inputValue(),'8');await fallback.locator('#reset').click();assert.equal(await fallback.locator('#tilt-value').inputValue(),'8');await fallback.keyboard.press('Escape');assert.equal(await fallback.locator('.control-shell').getAttribute('open'),null);

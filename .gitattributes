@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Quantized simulation data can contain no NUL bytes and look like text to Git.
+dist/data/*.bin binary

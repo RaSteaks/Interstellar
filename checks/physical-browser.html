@@ -18,8 +18,20 @@ window.runPhysicalCase=async function(options={}){
  // has its own independent GPU checks and must not move this oracle's rays.
  const engine=reuse?window.currentEngine:BlackHolePhysicalRenderer.create({canvas,state,verification:options.verification||{progressiveSamples:1},onNeedsFrame(){},onDatasetReady(dataset,metadata){if(dataset==="grmhd3d")state.nativeObservationStart=metadata.observationStart;},onStatus(message){document.getElementById("report").textContent=message;}});
  if(!engine)throw new Error("WebGL2 context or float-buffer support was lost");window.currentEngine=engine;window.caseState=state;
- engine.draw({width:640,height:400,scale:400*.028*state.viewZoom},0);
- if(BlackHoleAstrophysics.model(state).recorded){for(let i=0;i<600&&engine.metrics.dataStatus==="loading";i++)await new Promise(r=>setTimeout(r,100));engine.refine();engine.draw({width:640,height:400,scale:400*.028*state.viewZoom},0);}
+ const draw=()=>engine.draw({width:640,height:400,scale:400*.028*state.viewZoom},0);
+ draw();
+ if(scene==="afterglow"){
+  // The first draw can contain only the smooth disc. Let its GPU fence
+  // clear so the draw after the MRI upload cannot be skipped.
+  const deadline=performance.now()+12000;
+  while(engine.metrics.turbulenceStatus==="loading"||engine.metrics.volumeGpuBusy){
+   if(performance.now()>deadline)throw Error("Timed out waiting for the MRI volume and initial frame");
+   await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  if(engine.metrics.turbulenceStatus!=="ready")throw Error(engine.metrics.turbulenceError||"MRI volume failed to load");
+  draw();
+ }
+ if(BlackHoleAstrophysics.model(state).recorded){for(let i=0;i<600&&engine.metrics.dataStatus==="loading";i++)await new Promise(r=>setTimeout(r,100));engine.refine();draw();}
  const image=engine.readback();let light=0,maximum=0,polarizationError=0,finite=true,captured=0,escaped=0,opaque=0;
  let stokesAbsoluteError=0,peakBandIntensity=0;
  for(let i=0;i<image.radiance.length;i+=4){

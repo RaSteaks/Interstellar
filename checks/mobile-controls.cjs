@@ -69,7 +69,7 @@ const closeTo=(a,b,message)=>assert.ok(Math.abs(a-b)<=1,message+': '+a+' vs '+b)
     return [.25,.5,.75].map(fraction=>{
       panel.scrollTop=(panel.scrollHeight-panel.clientHeight)*fraction;
       const h=header.getBoundingClientRect(),style=getComputedStyle(header),hit=document.elementFromPoint(h.left+3,h.top+3);
-      return {fraction,scrollTop:panel.scrollTop,header:box(header),close:box(toggle),position:style.position,background:style.backgroundColor,opacity:style.opacity,zIndex:style.zIndex,headerOwnsTopLayer:hit===header||header.contains(hit),labels:Array.from(header.querySelectorAll('.eyebrow,#controls-title,.preset-heading > label,#preset-customized,#restore-preset,#scene-choice')).filter(element=>element.getBoundingClientRect().height>0).map(element=>({name:element.id||element.className,box:box(element)}))};
+      return {fraction,scrollTop:panel.scrollTop,header:box(header),close:box(toggle),position:style.position,background:style.backgroundColor,opacity:style.opacity,zIndex:style.zIndex,headerOwnsTopLayer:hit===header||header.contains(hit),labels:Array.from(header.querySelectorAll('.wordmark,#controls-title,#shortcuts-open,#preset-customized,#restore-preset,#scene-choice')).filter(element=>element.getBoundingClientRect().height>0).map(element=>({name:element.id||element.className,box:box(element)}))};
     });
   });
   const assertShortHeader=probes=>{
@@ -99,6 +99,12 @@ const closeTo=(a,b,message)=>assert.ok(Math.abs(a-b)<=1,message+': '+a+' vs '+b)
       const context=await browser.newContext({viewport,deviceScaleFactor:1,isMobile:engine==='webkit',hasTouch:true,reducedMotion:'reduce'});
       try{
         const page=await initialize(context);await configure(page,{scene,paused:true,density:16000,observer:'static',exposure:1.35,zoom:1.15});await settle(page);
+        // A closed sheet must not consume a swipe beside its floating dial.
+        const besideDial=await page.locator('.control-toggle').evaluate(toggle=>{
+          const bounds=toggle.getBoundingClientRect();
+          return document.elementFromPoint(bounds.left-24,bounds.top+bounds.height/2)?.id;
+        });
+        assert.equal(besideDial,'cosmos','Collapsed controls block canvas gestures');
         await page.locator('.control-toggle').click();
         // Phones keep one disclosure open at a time. Open each available group in
         // turn, confirm it is the only open one, and check every target inside it.
@@ -119,7 +125,7 @@ const closeTo=(a,b,message)=>assert.ok(Math.abs(a-b)<=1,message+': '+a+' vs '+b)
           const panel=document.getElementById('controls'),scroll=panel.querySelector('.control-scroll'),box=element=>element.getBoundingClientRect().toJSON();
           const visible=element=>element.getBoundingClientRect().width>0&&element.getBoundingClientRect().height>0;
           return {width:innerWidth,height:innerHeight,documentWidth:document.documentElement.scrollWidth,panel:box(panel),close:box(document.querySelector('.control-toggle')),header:box(panel.querySelector('.panel-top')),footer:box(panel.querySelector('.panel-actions')),scroll:{box:box(scroll),width:scroll.scrollWidth,clientWidth:scroll.clientWidth,height:scroll.scrollHeight,clientHeight:scroll.clientHeight},
-            labels:Array.from(panel.querySelectorAll('.eyebrow,#controls-title,.preset-heading > label,#preset-customized,#restore-preset,#scene-choice')).filter(visible).map(element=>({name:element.id||element.className,box:box(element)})),
+            labels:Array.from(panel.querySelectorAll('.wordmark,#controls-title,#shortcuts-open,#preset-customized,#restore-preset,#scene-choice')).filter(visible).map(element=>({name:element.id||element.className,box:box(element)})),
             targets:Array.from(document.querySelectorAll('#control-shell summary,#controls button,#controls input[type="range"],#controls select,#controls a')).filter(visible).map(element=>({name:element.id||element.textContent.trim(),box:box(element)})),
             selects:Array.from(panel.querySelectorAll('select,input[type="number"]')).map(element=>({id:element.id,font:parseFloat(getComputedStyle(element).fontSize)})),solverGrouped:document.getElementById('solver-group').contains(document.getElementById('solver-readout'))};
         });

@@ -32,6 +32,13 @@ included in this distribution):
   speed of 0.01c. Its E is solved from the timelike radial potential at
   ISCO with circular-orbit L retained. This finite-inflow regularization
   is not the paper's complete atmosphere or GRMHD model.
+- Kip Thorne (2014), The Science of Interstellar, chapters 8 and 9.
+  The afterglow preset uses a prescribed cold annulus with gravitational
+  and Doppler shifts enabled. The heating model is illustrative.
+- Hawley, Gammie & Balbus (1995), ApJ 440, 742. The optical disk uses
+  relative density and a heating proxy from an independent Athena++ hgb
+  shearing box. Its 31 outputs are blended and reused in the display.
+  https://articles.adsabs.harvard.edu/pdf/1995ApJ...440..742H
 - James, von Tunzelmann, Franklin & Thorne (2015), Class. Quantum Grav. 32
   065001, arXiv:1502.03808 - DNGR ray-bundle rendering of spinning black holes.
 - Gralla, Holz & Wald (2019), Phys. Rev. D 100, 024018, arXiv:1906.00873 -
@@ -100,7 +107,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-Athena++ global three-dimensional GRMHD data
+Athena++ local three-dimensional MRI and global GRMHD data
 Native solver: https://github.com/PrincetonUniversity/athena
 Pinned commit: 053bc738d5c85dac717326b4338b34c7db4e715d
 Numerical outputs are generated locally. Source patches, native configuration, constraints and provenance accompany the generated data; no upstream solver executable is shipped in the website.

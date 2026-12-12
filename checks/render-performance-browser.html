@@ -3,7 +3,8 @@
 <meta charset="utf-8"><link rel="icon" href="data:,">
 <title>Renderer cache and progressive GPU regression checks</title>
 <style>body{margin:16px;background:#08090d;color:#ddd;font:14px/1.5 monospace}canvas{width:320px;height:200px}pre{white-space:pre-wrap}</style>
-<canvas id="cosmos" width="320" height="200"></canvas><pre id="report">Running actual WebGL checks…</pre>
+<canvas id="cosmos" width="320" height="200"></canvas><pre id="summary">Running actual WebGL checks…</pre>
+<details><summary>Full GPU measurements</summary><pre id="report"></pre></details>
 <script src="../dist/relativity.js"></script><script src="../dist/astrophysics.js"></script><script src="../dist/plasma.js"></script><script src="../dist/grmhd-continuation.js"></script><script src="../dist/physical-renderer.js"></script>
 <script>
 // This separate page exercises production shaders and actual GL submissions.
@@ -49,6 +50,12 @@ window.runRenderPerformanceChecks=async function(){
     state={scene,model:preset.model,spin:preset.spin,charge:preset.charge,band:preset.band,tilt:preset.tilt,observer:"static",display:"intensity",yaw:0,drift:0,time:0,viewZoom:1,zoom:1,paused:true,interacting:false,density:16000,exposure:1,...options};
     engine=BlackHolePhysicalRenderer.create({canvas,state,verification,onNeedsFrame(){frameRequests++;},onStatus(){}});
     assert(engine,"Physical renderer did not initialize");draw();
+    if(scene==="afterglow"){
+      await waitFor(()=>engine.metrics.turbulenceStatus!=="loading","MRI volume did not finish loading");
+      assert(engine.metrics.turbulenceStatus==="ready",engine.metrics.turbulenceError||"MRI volume failed to load");
+      await waitFor(()=>!engine.metrics.volumeGpuBusy,"Initial cold-disc frame did not finish");
+      draw();
+    }
     if(preset.flow==="grmhd"){
       await waitFor(()=>engine.metrics.dataStatus!=="loading","GRMHD data did not finish loading");
       assert(engine.metrics.dataStatus==="ready","GRMHD data failed to load");engine.refine();draw();
@@ -215,6 +222,74 @@ window.runRenderPerformanceChecks=async function(){
     assert(calls.maxPendingPbos<=1,"Settled diagnostics exceeded the in-flight PBO limit");
     report.checks.push({name:"diagnostics throttle moving readback, retain stale provenance and settle to latest exact counts",burstPboReads,maxPendingPbos:calls.maxPendingPbos,readbacksBefore,readbacksAfter:engine.metrics.diagnosticReadbacks,staleCompletion,asynchronous,oracle});
 
+    // Delay a real cold-disc frame. A busy GPU should only see the latest
+    // requested event when the fence clears, never a queue of stale poses.
+    await create({scene:"afterglow",paused:false,density:64000},{volumeBackpressure:true,disableTimers:true});
+    // Hold the MRI-backed frame, not the smooth frame submitted during loading.
+    holdFenceCompletions=true;
+    assert(engine.metrics.volumeGpuBusy,"Cold disc did not submit a frame after the MRI upload");
+    const discFrame=engine.metrics.geodesicBuilds;
+    for(let i=0;i<4;i++){state.time+=.05;draw();}
+    assert(engine.metrics.geodesicBuilds===discFrame,"Cold disc queued frames behind a busy GPU");
+    holdFenceCompletions=false;
+    await waitFor(()=>!engine.metrics.volumeGpuBusy,"Cold disc did not release its GPU fence");
+    draw();
+    assert(engine.metrics.geodesicBuilds===discFrame+1,"Cold disc failed to resume after the fence");
+    // Exercise a slow frame clock through the wall-time fallback. Compare
+    // real target sizes at an identical user setting before and after a drag.
+    await create({scene:"afterglow",paused:false,density:64000},{disableTimers:true});
+    const settledRays=engine.metrics.raySamples;
+    state.interacting=true;
+    for(let i=0;i<12;i++){await sleep(60);state.time+=.05;draw();}
+    const dragRays=engine.metrics.raySamples;
+    assert(dragRays<settledRays,"Cold-disc drag lost its adaptive sampling");
+    state.interacting=false;state.time+=.05;draw();
+    assert(engine.metrics.raySamples===settledRays&&settledRays<=state.density,"Settled disc failed to recover the requested detail");
+    state.density=16000;draw();
+    assert(engine.metrics.raySamples<=state.density,"Cold-disc detail floor overrode a lower user budget");
+    report.checks.push({name:"cold disc bounds GPU submissions and restores detail after a drag",settledRays,dragRays});
+
+    // Read the displayed upper arc at Retina resolution, away from the
+    // foreground disk. WebGL's origin is at the bottom of the framebuffer.
+    await create({scene:"afterglow",observer:"infall",tilt:4,paused:false,galaxy:false,density:128000},
+      {disableTimers:true,displayEnhancements:true,deferSky:true,rayBudget:128000});
+    canvas.width=2992;canvas.height=1576;
+    const arcWidth=252,arcHeight=84,arcPixels=new Uint8Array(arcWidth*arcHeight*4);
+    const peaks=[],widths=[],steps=[],stride=6,frames=12;
+    let gaps=0;
+    for(let frame=0;frame<frames;frame++){
+      state.time+=1/30;draw();
+      gl.readPixels((canvas.width-arcWidth)/2,Math.round(.655*canvas.height),arcWidth,arcHeight,gl.RGBA,gl.UNSIGNED_BYTE,arcPixels);
+      const centres=new Array(arcWidth);
+      for(let x=0;x<arcWidth;x++){
+        const light=Array.from({length:arcHeight},(_,y)=>{
+          const i=4*(y*arcWidth+x);
+          return .299*arcPixels[i]+.587*arcPixels[i+1]+.114*arcPixels[i+2];
+        });
+        const peak=Math.max(...light),at=light.indexOf(peak);
+        if(peak<=36){gaps++;continue;}
+        // Suppress the halo and measure the centroid and spread of the
+        // ridge itself. A diffuse blur must not pass as a smoother arc.
+        let sum=0,first=0,second=0;
+        for(let y=Math.max(0,at-11);y<=Math.min(arcHeight-1,at+11);y++){
+          const weight=Math.max(0,light[y]-36)**1.5;
+          sum+=weight;first+=weight*y;second+=weight*y*y;
+        }
+        centres[x]=first/sum;peaks.push(peak);
+        widths.push(Math.sqrt(Math.max(0,second/sum-centres[x]**2)));
+      }
+      // A second difference rejects the local slope, exposing stair steps
+      // about one coarse sample apart without assuming a circular shadow.
+      for(let x=stride;x<arcWidth-stride;x++){
+        const step=centres[x-stride]-2*centres[x]+centres[x+stride];
+        if(Number.isFinite(step))steps.push(Math.abs(step));
+      }
+    }
+    const percentile=(values,p)=>values.sort((a,b)=>a-b)[Math.floor(p*values.length)];
+    const arc={frames,columns:arcWidth*frames,gaps,stepP95:percentile(steps,.95),medianPeak:percentile(peaks,.5),medianSigma:percentile(widths,.5)};
+    assert(arc.gaps<arc.columns*.01&&arc.stepP95<2.5&&arc.medianPeak>105&&arc.medianSigma<2.8,"Retina playback arc is broken, jagged or blurred: "+JSON.stringify(arc));
+    report.checks.push({name:"Retina playback preserves a continuous, sharp upper arc",...arc});
+
     // Observe the production controller with real completed GPU queries. No
     // elapsed-time threshold is asserted: GPU load and clocks vary by host.
     // A fixed viewport and requested density must map each discrete budget
@@ -259,6 +334,17 @@ window.runRenderPerformanceChecks=async function(){
     engine?.dispose();for(const [name,original] of originals)gl[name]=original;
   }
 };
-window.runRenderPerformanceChecks().then(result=>{window.result=result;document.getElementById("report").textContent=JSON.stringify(result,null,2);}).catch(error=>{window.result={pass:false,error:String(error),stack:error.stack};document.getElementById("report").textContent=JSON.stringify(window.result,null,2);});
+// Expanded timing traces can exceed Firefox's full-page screenshot height.
+// Keep the complete JSON available here and in the runner's saved report.
+window.runRenderPerformanceChecks().then(result=>{
+  document.getElementById("summary").textContent=result.checks.map(check=>
+    check.stepP95===undefined?"PASS  "+check.name:JSON.stringify(check,null,2)
+  ).join("\n");
+  document.getElementById("report").textContent=JSON.stringify(result,null,2);
+  window.result=result;
+}).catch(error=>{
+  window.result={pass:false,error:String(error),stack:error.stack};
+  document.getElementById("summary").textContent=JSON.stringify(window.result,null,2);
+});
 </script>
 </html>

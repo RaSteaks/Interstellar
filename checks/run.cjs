@@ -6,7 +6,7 @@ const path=require('node:path');
 const {spawnSync}=require('node:child_process');
 const suites={
  core:['physical-core.cjs','render-physics.cjs','navigation.cjs','idle-drift.cjs','grmhd3d-io.py'],
- data:['grmhd3d-data.cjs'],
+ data:['grmhd3d-data.cjs','afterglow-data.cjs'],
  solver:['continuous-solver.cjs','grmhd-worker.cjs']
 };
 const selected=process.argv.slice(2);

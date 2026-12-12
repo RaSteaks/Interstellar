@@ -88,6 +88,39 @@ for(const scene of ['quasar','stellar','retrograde','extreme','charged']){
  }
 }
 
+// The externally heated annulus has no plunging gas. Its grey column must
+// vanish at both edges even when the source temperature stays finite.
+const afterglow=A.model({scene:'afterglow'}),prograde=A.diskProfile(afterglow);
+assert.equal(afterglow.mass,1e8);assert.equal(afterglow.massRate,0);
+assert.ok(afterglow.outer<afterglow.initialObserverDistance&&afterglow.initialObserverDistance<afterglow.skyRadius);
+for(const spin of [afterglow.spin,-afterglow.spin]){
+ const m=A.model({scene:'afterglow',spin}),profile=A.diskProfile(m);
+ near(profile.inner,m.isco);near(profile.outer,m.outer);
+ assert.ok(spin<0?profile.inner>6:profile.inner<6);
+ assert.ok(profile.peakTemperature>0&&Number.isFinite(profile.peakTemperature));
+ assert.equal(profile.constants.radialSpeed,0);
+ assert.ok(profile.data.every((v,i)=>Number.isFinite(v)&&(i%4===3?v===0:v>=0)));
+ // Recover the Gaussian column from the sampled density (cm^-3) and height
+ // (r_g). Rescaling the physical length unit must leave optical depth fixed.
+ const larger={...m,mass:m.mass*4,rg:m.rg*4};
+ const largeProfile=A.diskProfile(larger);
+ const opticalDepth=(disk,rg,r)=>{
+  const [,height,density]=A.profileAt(disk,r);
+  return Math.sqrt(2*Math.PI)*height*rg*density*1e6*A.constants.thomson;
+ };
+ const width=m.outer-m.isco;
+ for(const r of [m.horizon,m.isco,m.outer,m.outer+width])near(opticalDepth(profile,m.rg,r),0);
+ for(const r of [m.isco+.001*width,m.outer-.001*width])assert.ok(opticalDepth(profile,m.rg,r)<.01);
+ for(const x of [.25,.5,.75]){
+  const r=m.isco+x*width,tau=opticalDepth(profile,m.rg,r);
+  assert.ok(tau>.1&&tau<3);
+  relative(opticalDepth(largeProfile,larger.rg,r),tau);
+  // Retrograde rotation moves the ISCO. Compare the same fraction of the
+  // remaining annulus and allow for interpolation on different log grids.
+  if(spin<0)relative(tau,opticalDepth(prograde,afterglow.rg,afterglow.isco+x*(afterglow.outer-afterglow.isco)),.001);
+ }
+}
+
 // Four-times smaller physical accretion changes the solved temperatures,
 // density and injection, instead of cosmetically scaling disk thickness.
 for(const scene of ['quasar','retrograde','extreme','charged','hotspot']){

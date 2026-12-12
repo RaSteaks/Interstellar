@@ -22,6 +22,7 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
     productionDeploymentVerified: false,
     realParentSiteVerified: false,
     documents: [],
+    assets: [],
     layouts: [],
     embeds: [],
     errors: [],
@@ -53,6 +54,22 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
       if (pathname === '/') assert.equal(await response.text(), fs.readFileSync(path.join(dist, 'index.html'), 'utf8'));
     }
 
+    // A missing binary must not resolve to the homepage. Gzip snapshots
+    // must reach the application intact for its own decompression and hash check.
+    for (const pathname of ['/.DS_Store', '/.assetsignore', '/_headers', '/wrangler.jsonc', '/data/missing.bin']) {
+      const response = await api.get(base + pathname, { maxRedirects: 0 });
+      assert.equal(response.status(), 404, pathname);
+    }
+    for (const asset of ['data/afterglow-mri.bin', 'data/grmhd-torus.checkpoint.bin.gz', 'solver/grmhd-runtime.wasm']) {
+      const response = await api.get(base + '/' + asset);
+      assert.equal(response.status(), 200, asset);
+      const contentType = response.headers()['content-type'];
+      if (asset.endsWith('.wasm')) assert.match(contentType, /^application\/wasm\b/);
+      const bytes = await response.body();
+      assert.ok(bytes.equals(fs.readFileSync(path.join(dist, asset))), asset + ' changed in transit');
+      report.assets.push({ asset, contentType, bytes: bytes.length });
+    }
+
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
     const page = await context.newPage();
     activePage = page;
@@ -81,6 +98,7 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
           width: innerWidth, height: innerHeight,
           scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight,
           imageReady: image.complete && image.naturalWidth > 0,
+          image: image.getBoundingClientRect().toJSON(),
           caption: document.querySelector('.preview-caption').getBoundingClientRect().toJSON(),
           title: document.querySelector('h1').getBoundingClientRect().toJSON(),
           text: document.querySelector('.preview-description').getBoundingClientRect().toJSON(),
@@ -89,6 +107,9 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
       assert.equal(layout.scrollWidth, viewport.width, 'Horizontal overflow');
       assert.equal(layout.scrollHeight, viewport.height, 'First screen needs scrolling');
       assert.ok(layout.imageReady, 'Project capture did not load');
+      if (viewport.width <= viewport.height) {
+        assert.ok(layout.image.height > 0 && layout.image.bottom <= layout.caption.top + 1, 'Portrait caption overlaps the disk');
+      }
       for (const box of [layout.caption, layout.title, layout.text]) {
         assert.ok(box.width > 0 && box.height > 0 && box.left >= 0 && box.right <= viewport.width + 1 && box.top >= 0 && box.bottom <= viewport.height + 1, 'Caption outside viewport');
       }
@@ -124,6 +145,7 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
       const embed = await embedContext.newPage();
       activePage = embed;
       const messages = [];
+      const childAssets = [];
       embed.on('console', message => messages.push({ type: message.type(), text: message.text() }));
       embed.on('pageerror', error => report.errors.push(error.message));
       // Interception gives the test parent the EXACT production Origin, including
@@ -133,22 +155,25 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
       await embedContext.route('**/*', async route => {
         const url = new URL(route.request().url());
         if (url.origin === fixture.origin && url.pathname === '/embed-test.html') {
+          // Supply a local icon so Firefox never probes the parent origin for
+          // /favicon.ico. The child keeps the actual Workers frame policy.
           await route.fulfill({
             contentType: 'text/html',
-            headers: { 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-src " + previewOrigin },
-            body: '<!doctype html><html><head><title>Isolated iframe test</title><style>body{margin:0;background:#15181c}iframe{display:block;width:1280px;height:800px;border:0;transform:scale(' + fixture.scale + ');transform-origin:top left}</style></head><body><iframe title="Interstellar preview" src="' + previewOrigin + '/preview/" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe></body></html>',
+            headers: { 'Content-Security-Policy': "default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-src " + previewOrigin },
+            body: '<!doctype html><html><head><link rel="icon" href="data:,"><title>Isolated iframe test</title><style>body{margin:0;background:#15181c}iframe{display:block;width:1280px;height:800px;border:0;transform:scale(' + fixture.scale + ');transform-origin:top left}</style></head><body><iframe title="Interstellar preview" src="' + previewOrigin + '/preview/" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe></body></html>',
           });
           return;
         }
         if (url.origin === previewOrigin) {
+          if (url.pathname !== '/preview/') childAssets.push(url.pathname);
           const response = await api.get(base + url.pathname + url.search, { maxRedirects: 0 });
           await route.fulfill({ response });
           return;
         }
         await route.abort();
       });
-      await embed.goto(fixture.origin + '/embed-test.html');
-      await embed.waitForLoadState('networkidle');
+      await embed.goto(fixture.origin + '/embed-test.html', { waitUntil: 'domcontentloaded', timeout: 15000 });
+      await embed.waitForLoadState('networkidle', { timeout: 15000 });
       const title = embed.frameLocator('iframe').locator('#preview-title');
       if (fixture.allowed) {
         await title.waitFor({ state: 'visible' });
@@ -162,11 +187,15 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
           assert.equal(box.height, 400);
         }
       } else {
-        assert.equal(await title.count(), 0, 'Unauthorized parent rendered preview');
+        // Firefox has no scriptable child document after a CSP rejection.
+        // Require the browser's refusal and verify that the child never
+        // loaded its styles or image, even if its frame handle still exists.
+        assert.deepEqual(childAssets, [], 'Unauthorized parent loaded preview assets');
+        if (engine === 'webkit') assert.equal(await title.count(), 0, 'Unauthorized parent rendered preview');
       }
       await capture(embed, 'embed-' + fixture.name);
       await embedContext.close();
-      report.embeds.push({ ...fixture, messages });
+      report.embeds.push({ ...fixture, messages, childAssets });
       if (fixture.allowed) {
         assert.deepEqual(messages.filter(message => message.type === 'error'), [], 'Allowed embed has browser errors');
       } else {
@@ -183,7 +212,15 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
     assert.equal(await home.title(), 'Interstellar · 黑洞观测站');
     assert.equal(await home.locator('.preview').count(), 0);
     await home.locator('.control-toggle').click();
-    assert.equal(await home.locator('#scene-choice').inputValue(), 'quasar');
+    // The compatibility projection cannot display the finite residual disk.
+    const scene = home.locator('#scene-choice');
+    if (await scene.isDisabled()) {
+      assert.match(await home.locator('#render-state').innerText(), /兼容/);
+      assert.equal(await scene.inputValue(), 'quasar');
+    } else {
+      assert.equal(await scene.inputValue(), 'afterglow');
+      await home.locator('#model-meta').filter({ hasText: '磁流体' }).waitFor();
+    }
     assert.ok(await home.locator('#controls-title').isVisible());
     await capture(home, 'homepage-controls');
     await homeContext.close();
@@ -199,5 +236,5 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
     await browser.close();
     await api.dispose();
   }
-  console.log('Preview HTTP, layout, fallback, iframe policy and homepage checks passed (' + engine + '). Evidence: ' + output);
+  console.log('Workers assets, preview HTTP, layout, fallback, iframe policy and homepage checks passed (' + engine + '). Evidence: ' + output);
 })().catch(error => { console.error(error); process.exitCode = 1; });

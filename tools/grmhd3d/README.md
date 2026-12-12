@@ -110,6 +110,48 @@ manifest; the browser never loops or extrapolates missing states.
 不一致会被拒绝。数据按最多 16 MiB 原始字节分块（压缩后恒小于 Cloudflare Workers 单文件 25 MiB 上限），每块及整体均校验 SHA-256，清单最后
 原子替换。对浏览器而言，暂停只冻结选定观察事件，独立原生计算由本机进程管理。
 
+## Afterglow local MRI / 余辉薄盘的局部磁旋不稳定性
+
+The optical preset uses relative fluctuations from a separate `48×96×24`
+isothermal MHD shearing box (Athena++ `hgb`). Start at the repository root
+with a fresh `verification/mri/` directory. Use the same upstream commit as the
+global run, with both GRMHD patches omitted. The commands below use Apple
+Clang and Homebrew libomp.
+
+余辉场景使用独立的三维等温磁流体剪切箱模拟。请从仓库根目录开始，使用新的
+`verification/mri/` 目录。单独检出与全局模拟相同的 Athena++ 提交，保留上游原始
+源码，不应用上述两个补丁。以下命令使用 Apple Clang 和 Homebrew 的 libomp。
+
+```bash
+mkdir -p verification/mri/run
+git clone https://github.com/PrincetonUniversity/athena.git verification/mri/athena
+git -C verification/mri/athena checkout --detach 053bc738d5c85dac717326b4338b34c7db4e715d
+(
+  cd verification/mri/athena &&
+  python3 configure.py -b --prob=hgb --eos=isothermal --flux=hlld \
+    --cxx=clang++-apple -omp --include=/opt/homebrew/opt/libomp/include \
+    --lib_path=/opt/homebrew/opt/libomp/lib &&
+  make -j6
+)
+(
+  cd verification/mri/run &&
+  ../athena/bin/athena -i ../../../tools/grmhd3d/athinput.afterglow
+)
+python3 -B tools/generate-afterglow.py \
+  --source verification/mri/athena --run verification/mri/run
+```
+
+The packer takes VTK outputs 89–119, averages 24 vertical cells into eight
+layers and normalizes each azimuthal row. It writes `dist/data/afterglow-mri.bin`
+and `dist/data/afterglow-mri.json`. The two channels encode a heating proxy
+from Maxwell stress and magnetic pressure, and relative density. The box
+does not solve radiative heating or the global Kerr disk.
+
+打包脚本选取第 89–119 号 VTK 快照，将垂直方向的 24 个单元平均为 8 层，并按方位行
+归一化。输出为 `dist/data/afterglow-mri.bin` 和对应的 JSON 清单。两个通道分别记录
+由麦克斯韦应力和磁压估计的相对加热强度、相对密度。等温箱只提供局部扰动，未求解
+辐射加热或克尔黑洞的全盘演化。
+
 ## Verification / 验证
 
 ```bash

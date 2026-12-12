@@ -1,0 +1,3 @@
+# Finder metadata can appear in any subdirectory of the static assets.
+.DS_Store
+._*
