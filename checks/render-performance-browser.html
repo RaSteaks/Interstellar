@@ -134,6 +134,35 @@ window.runRenderPerformanceChecks=async function(){
     clearCalls();draw();assert(calls.draws.length===0,"Settled sky kept drawing after release");
     report.checks.push({name:"horizontal drag caps the sky and restores it at the same azimuth without retracing",movingSize:[movingSky.skyWidth,movingSky.skyHeight],releasedSize:[releasedSky.skyWidth,releasedSky.skyHeight],traceBuilds:releasedSky.geodesicBuilds,rimPixels,rimMaxDifference});
 
+    // Isolate the moving threads from the sky and from a changing observer.
+    // A static thermal source should need only a new composite as time moves.
+    await create({scene:"quasar",galaxy:false,paused:false},{rayBudget:16000,displayEnhancements:true,deferSky:true,disableTimers:true});
+    const diskFrame=()=>{
+      const pixels=new Uint8Array(canvas.width*canvas.height*4);
+      gl.readPixels(0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+      return pixels;
+    };
+    const start=diskFrame(),builds=engine.metrics.geodesicBuilds;
+    clearCalls();state.time=1;draw();
+    const later=diskFrame();
+    let changed=0;
+    for(let i=0;i<start.length;i+=4)if(Math.abs(start[i+2]-later[i+2])>6)changed++;
+    assert(changed>canvas.width*canvas.height*.02,"Hot disk did not move against a fixed dark sky");
+    assert(engine.metrics.geodesicBuilds===builds&&calls.draws.length===1&&calls.draws[0].defaultFramebuffer,"Disk animation invalidated the steady radiation cache");
+    clearCalls();draw();assert(calls.draws.length===0,"Frozen disk time resubmitted work");
+    report.checks.push({name:"hot-disk motion updates only the display, even without stars",changed,builds});
+
+    // A diagnostic view has no intensity halo. Start without an allocated
+    // pyramid, switch to signed polarization, then return to intensity.
+    await create({display:"accuracy"});
+    const diagnostics=diskFrame();
+    assert(diagnostics.some((v,i)=>i%4!==3&&v>0),"Empty diagnostic image");
+    state.display="circular";draw();
+    assert(engine.metrics.glowBuilds===0,"Diagnostic or signed display rebuilt the intensity halo");
+    state.display="intensity";draw();
+    assert(engine.metrics.glowBuilds===1&&gl.getError()===gl.NO_ERROR,"Intensity halo was not restored");
+    report.checks.push({name:"diagnostics and Stokes V skip bloom and restore it for intensity"});
+
     await create({}, {rayBudget:16000,disableTimers:true,forceProgressive:true,progressiveSamples:4});settle();
     assert(engine.metrics.progressiveSamples===4,"Static scene did not accumulate four subpixel samples");
     const accumulated=engine.readback({display:true}),completed=snapshot();validate(accumulated);clearCalls();
@@ -224,7 +253,7 @@ window.runRenderPerformanceChecks=async function(){
 
     // Delay a real cold-disc frame. A busy GPU should only see the latest
     // requested event when the fence clears, never a queue of stale poses.
-    await create({scene:"afterglow",paused:false,density:64000},{volumeBackpressure:true,disableTimers:true});
+    await create({scene:"afterglow",paused:false,density:64000},{volumeBackpressure:true});
     // Hold the MRI-backed frame, not the smooth frame submitted during loading.
     holdFenceCompletions=true;
     assert(engine.metrics.volumeGpuBusy,"Cold disc did not submit a frame after the MRI upload");
@@ -233,6 +262,7 @@ window.runRenderPerformanceChecks=async function(){
     assert(engine.metrics.geodesicBuilds===discFrame,"Cold disc queued frames behind a busy GPU");
     holdFenceCompletions=false;
     await waitFor(()=>!engine.metrics.volumeGpuBusy,"Cold disc did not release its GPU fence");
+    assert(engine.metrics.timingSamples.some(sample=>sample.kind==="endToEnd"&&sample.version===engine.metrics.renderVersion&&sample.source==="gpu-fence-wall-upper-bound"),"Completed disk frame lost its timing or version");
     draw();
     assert(engine.metrics.geodesicBuilds===discFrame+1,"Cold disc failed to resume after the fence");
     // Exercise a slow frame clock through the wall-time fallback. Compare
@@ -288,7 +318,63 @@ window.runRenderPerformanceChecks=async function(){
     const percentile=(values,p)=>values.sort((a,b)=>a-b)[Math.floor(p*values.length)];
     const arc={frames,columns:arcWidth*frames,gaps,stepP95:percentile(steps,.95),medianPeak:percentile(peaks,.5),medianSigma:percentile(widths,.5)};
     assert(arc.gaps<arc.columns*.01&&arc.stepP95<2.5&&arc.medianPeak>105&&arc.medianSigma<2.8,"Retina playback arc is broken, jagged or blurred: "+JSON.stringify(arc));
+    assert(engine.metrics.liveRefineBuilds===0&&engine.metrics.taaFrames>=frames,"Distant cinematic playback should resolve the primary grid without a second edge trace");
     report.checks.push({name:"Retina playback preserves a continuous, sharp upper arc",...arc});
+
+    // The direct band and the transition to the physical image still need
+    // the thin secondary image. Both must retain the same primary grid.
+    const primaryRays=engine.metrics.raySamples;
+    state.band="bolometric";draw();
+    assert(engine.metrics.liveRefineBuilds===1&&engine.metrics.raySamples===primaryRays,"Direct band lost live edge detail");
+    state.band="visible";state.zoom=state.viewZoom=2.9;draw();
+    assert(engine.metrics.liveRefineBuilds===2&&engine.metrics.raySamples===primaryRays,"Live approach lost the traced edge");
+    report.checks.push({name:"direct band and approach retain live edge refinement",primaryRays});
+
+    // Follow the upper rim across the point where its two sources used to
+    // vanish together. Sample several columns so a single glint cannot pass.
+    canvas.width=800;canvas.height=500;state.paused=true;state.time=0;
+    const strip=new Uint8Array(40*34*4),handoff=[];
+    for(const zoom of [2.55,2.63,2.67,2.7,2.74,2.8,2.85]){
+      state.zoom=state.viewZoom=zoom;draw();
+      gl.readPixels(390,466,40,34,gl.RGBA,gl.UNSIGNED_BYTE,strip);
+      const peaks=Array.from({length:40},(_,x)=>{
+        let peak=0;
+        for(let y=0;y<34;y++)peak=Math.max(peak,strip[4*(40*y+x)+1]);
+        return peak;
+      });
+      handoff.push(percentile(peaks,.5));
+    }
+    assert(Math.min(...handoff)>100,"Upper ring disappeared during approach: "+handoff);
+    report.checks.push({name:"afterglow ring survives the transition to integrated light",handoff});
+
+    // Include the handoff to integrated light. The physical capture cone
+    // alone won't catch a second, differently sized rim in the composite.
+    await create({observer:"infall",galaxy:false},{disableTimers:true,displayEnhancements:true,deferSky:true,rayBudget:32000});
+    canvas.width=800;canvas.height=500;
+    const rows=new Uint8Array(800*5*4),zooms=[3,3.25,3.5,3.75,4,4.2,4.4,4.55,4.6,4.7,4.9,5.1];
+    for(const tilt of [8,18]){
+      state.tilt=tilt;
+      const diameters=[],widest=new Uint16Array(5);
+      for(const zoom of zooms){
+        state.zoom=state.viewZoom=zoom;draw();
+        gl.readPixels(0,257,800,5,gl.RGBA,gl.UNSIGNED_BYTE,rows);
+        for(let y=0;y<5;y++){
+          const start=4*800*y+2;
+          let left=400,right=400;
+          while(left>0&&rows[start+left*4]<115)left--;
+          while(right<799&&rows[start+right*4]<115)right++;
+          const width=right-left;
+          // Near the plateau either edge can cross one pixel centre.
+          assert(left>0&&right<799&&width>0&&width>=widest[y]-2,`Quasar rim reversed at ${tilt}°, ${zoom}×, row ${257+y}: ${widest[y]} -> ${width}`);
+          widest[y]=Math.max(widest[y],width);
+          if(y===2){
+            if(zoom<=4.4)assert(width>(diameters.at(-1)??0),"Quasar opening stopped growing at "+zoom);
+            diameters.push(width);
+          }
+        }
+      }
+      report.checks.push({name:"quasar opening through the transition to integrated light",tilt,zooms,diameters});
+    }
 
     // Observe the production controller with real completed GPU queries. No
     // elapsed-time threshold is asserted: GPU load and clocks vary by host.

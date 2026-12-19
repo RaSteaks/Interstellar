@@ -128,6 +128,19 @@ const panelAngle=panel.state().drift;panel.advance(12);near(panel.state().drift,
 panel.shell.open=false;panel.shell.fire('toggle');panel.advance(5);near(panel.state().drift,panelAngle);
 panel.advance(5);assert.ok(panel.state().drift>panelAngle);
 
+// A dimension write clears the drawing buffer. Keep the presented image
+// across several viewport changes until the GPU accepts another frame.
+const resizing=fixture();resizing.advance(.1);
+assert.deepEqual([resizing.surface.width,resizing.surface.height],[1440,900]);
+resizing.metrics.volumeGpuBusy=true;
+for(const width of [844,390]){
+ resizing.node('scene').getBoundingClientRect=()=>({width,height:844});
+ resizing.document.fire('fullscreenchange');resizing.advance(.1);
+ assert.deepEqual([resizing.surface.width,resizing.surface.height],[1440,900]);
+}
+resizing.metrics.volumeGpuBusy=false;resizing.advance(.1);
+assert.deepEqual([resizing.surface.width,resizing.surface.height],[390,844]);
+
 // The WebGL startup view must also be reachable via the preset selector.
 // The extended quasar keeps its own 8° elevation and accreting disc.
 const presets=fixture(),startup=presets.observe();
@@ -237,14 +250,16 @@ assert.equal(exposure.observe().exposure,1.5);assert.equal(exposure.state().inte
 // carries the original lens calibration.
 const resume=fixture();resume.advance(.2);resume.configure({zoom:5});resume.advance(3);
 resume.configure({falling:true,paused:false});resume.advance(3);
-const framing={lens:resume.state().flightLens,radius:resume.state().flightRadius};
+const framing={lens:resume.state().flightLens,radius:resume.state().flightRadius,start:resume.state().flightStartRadius};
 assert.ok(Number.isFinite(framing.lens)&&Number.isFinite(framing.radius));
 resume.configure({falling:false,paused:true});
 resume.configure({falling:true,paused:false});
 assert.equal(resume.state().flightLens,framing.lens);
 assert.equal(resume.state().flightRadius,framing.radius);
+assert.equal(resume.state().flightStartRadius,framing.start);
 // A genuine camera change must still discard the journey and its lens.
 resume.configure({tilt:30});
+assert.equal(resume.state().flightStartRadius,null);
 assert.equal(resume.state().flightLens,null);assert.equal(resume.state().flightRadius,null);assert.equal(resume.observe().falling,false);
 
 // The orbital scene shares the real preset/action path, including atomic
@@ -270,6 +285,32 @@ assert.equal(orbital.observe().look,'outward');
 orbital.configure({scene:'quasar'});assert.equal(orbital.models[1].disabled,false);assert.equal(orbital.node('spin').disabled,false);
 const quietOrbit=fixture(true);quietOrbit.configure({scene:'plunge'});assert.equal(quietOrbit.node('fall').disabled,true);
 assert.throws(()=>quietOrbit.configure({falling:true}));quietOrbit.configure({zoom:4});quietOrbit.advance(.2);assert.ok(quietOrbit.observe().flight.r<80);
+
+// The volume slider selects effective ray limits without quantizing the
+// global request merely by entering and leaving the expensive preset.
+const budget=fixture(),slider=budget.node('density');
+const originalRange=[slider.min,slider.max,slider.step];
+budget.configure({density:320000,scene:'grmhd3d'});
+assert.equal(budget.observe().density,320000);
+assert.equal(slider.value,slider.max);
+assert.match(budget.node('density-value').textContent,/24,000.*64,000/);
+budget.configure({scene:'quasar'});
+assert.deepEqual([slider.min,slider.max,slider.step],originalRange);
+assert.equal(slider.value,'320000');
+budget.configure({scene:'grmhd3d'});
+const requests=[];
+for(let tick=Number(slider.min);tick<=Number(slider.max);tick+=Number(slider.step)){
+ slider.value=String(tick);slider.fire('input');
+ assert.equal(slider.value,String(tick));
+ assert.equal(slider.getAttribute('aria-valuetext'),budget.node('density-value').textContent);
+ requests.push(budget.observe().density);
+}
+assert.deepEqual(requests,[16000,128000,256000,384000]);
+budget.configure({density:32000});
+assert.equal(slider.value,slider.min);assert.equal(budget.observe().density,32000);
+assert.throws(()=>budget.configure({density:3}));
+budget.node('density-label').fire('dblclick');
+assert.equal(budget.observe().density,128000);assert.match(slider.getAttribute('aria-valuetext'),/18,000.*44,000/);
 
 const volume=fixture();Object.assign(volume.metrics,{latestSimulationTime:400,continuationStatus:'finite-3d',grmhdResolution:[96,64,32],grmhdFrames:21});
 volume.configure({scene:'grmhd3d',paused:true});assert.equal(volume.observe().band,'radio');assert.equal(volume.observe().flight.r,40);

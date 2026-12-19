@@ -1,6 +1,8 @@
 "use strict";
 
 (() => {
+  // The renderer is also hosted by verification pages outside dist/.
+  const rendererUrl=typeof document!=="undefined"?document.currentScript?.src:null;
   function create({canvas,state,onNeedsFrame,onStatus,onDatasetReady,verification={}}) {
     const gl=canvas.getContext("webgl2",{alpha:false,antialias:false,powerPreference:"high-performance"});
     if(!gl||!gl.getExtension("EXT_color_buffer_float"))return null;
@@ -14,6 +16,9 @@
     // Discrete sampling levels avoid reallocating float targets for every small
     // timing fluctuation. GPU work, rather than monitor refresh, owns the budget.
     const BUDGET_SCALES=[.125,.1875,.25,.375,.5,.625,.75,1],DIAGNOSTIC_INTERVAL=250;
+    // Outside this radius the visible afterglow ring is reconstructed entirely
+    // on the output grid. Start sampling its physical edge before the blend.
+    const FULL_PORTRAIT_DISTANCE=44;
     const STATIC_JITTER=[[-.25,-.25],[.25,-.25],[-.25,.25],[.25,.25]];
     // Keep CPU packing, RGBA32F accounting and the frame budget in lockstep:
     // every cell has 12 values. Only the legacy continuation is fixed at 64²;
@@ -110,7 +115,28 @@
         // More faint sources along the disk and towards the bulge, behind
         // the same dust. Keep the diffuse light and each star's width fixed.
         if(band>.02)stars+=1.6*smoothstep(.02,.3,band)*starField(direction,225.,.975,g,band*(1.2+.65*bulge),footprint);
-        return extinction*clouds*diffuse+mix(.24,1.,extinction)*stars;
+        vec3 field=extinction*clouds*diffuse+mix(.24,1.,extinction)*stars;
+        #ifdef SKY_BAKED
+        // In vacuum the source is the sky itself. Emphasise the narrow
+        // return image on the escape side, never illuminate captured rays.
+        if(uLens.x>0.){
+          vec2 p=(vUv-.5)*uCameraExtent*uLens.y;
+          p.x=(p.x-uLens.z)/uLens.w;
+          float r=max(.001,length(p)),d=r-1.065;
+          vec2 arc=p/r;
+          float strand=fbm(vec3(arc*3.2,d*18.));
+          float light=.36+.52*strand+.23*arc.y-.19*arc.x;
+          vec3 tint=mix(vec3(.23,.53,1.),vec3(1.,.57,.32),smoothstep(.2,.93,arc.x*arc.y*1.8+strand*.48));
+          float width=max(.008,.75*uLensPixel);
+          float focus=.72*exp(-.5*d*d/(width*width))+.11*exp(-abs(d)*16.);
+          float veil=.045*exp(-abs(d)*3.1)*strand;
+          vec3 lens=tint*(focus*light+veil);
+          vec3 bandTint=mix(vec3(.27,.54,1.),vec3(1.,.71,.57),.25*arc.x+.34*arc.y+.4);
+          lens+=field*mix(bandTint*1.35,vec3(.85),smoothstep(.15,.95,length(field)));
+          field=mix(field,lens*smoothstep(.997,1.042,r),uLens.x);
+        }
+        #endif
+        return field;
       }
     `;
     // The optical PSF is a display cache, independent of physical radiance and
@@ -126,9 +152,28 @@
         #endif
       }
     `;
-    const fragment=`#version 300 es
+    const rayKernel=`#version 300 es
       precision highp float;precision highp int;precision highp sampler2DArray;
+      #ifdef VOLUME_POINTS
+      uniform ivec2 uResolution;
+      // Global first pixel and the half-open range of attempted BS steps.
+      uniform ivec3 uSegment;
+      layout(location=0) in vec4 oldX;
+      layout(location=1) in vec4 oldP;
+      layout(location=2) in vec4 oldTotal;
+      layout(location=3) in vec4 oldStokes;
+      layout(location=4) in vec4 oldStatus;
+      layout(location=5) in vec4 oldFlags;
+      layout(location=6) in mat4 oldTransfer;
+      layout(location=10) in vec4 oldHorizontal;
+      layout(location=11) in vec4 oldVertical;
+      flat out vec4 nextX,nextP,nextTotal,nextStokes,nextStatus,nextFlags;
+      flat out mat4 nextTransfer;
+      flat out vec4 nextHorizontal,nextVertical;
+      flat out vec4 radiance,stokes,diagnostic,skyMap;
+      #else
       in vec2 vUv;layout(location=0) out vec4 radiance;layout(location=1) out vec4 stokes;layout(location=2) out vec4 diagnostic;layout(location=3) out vec4 skyMap;
+      #endif
       uniform vec3 uOrigin;uniform vec4 uObserver,uRight,uUp,uForward;
       uniform vec2 uExtent,uConstants,uJitter;uniform float uDistance,uSpin,uCharge,uHorizon,uIsco,uInner,uOuter,uTime,uRg,uDensityUnit,uSpectrumReference,uTolerance,uChart,uRadialSpeed,uElectronRatio,uMediumStep,uDiskCount,uSkyRadius,uEmissionScale,uDiskSplit,uFarStep,uInitialStep;
       uniform bool uResidualDisk;
@@ -556,8 +601,23 @@
         vec3 total=vec3(0.);vec4 totalStokes=vec4(0.);
         int status=0,accepted=0;float maxError=0.,depth=0.;bool reachedExterior=uDistance>uHorizon*1.00001;
         bool boundedInterior=uDistance<uHorizon&&radialBarrier(uOrigin,initialP);
+        #ifdef VOLUME_POINTS
+        // Launch direction, Killing energy and screen weights are constant
+        // along a ray. Recreate the FSAL seed at the saved phase-space point
+        // in its current chart, including after a rejected trial step.
+        if(uSegment.y>0){
+          x=oldX.xyz;time=oldX.w;p=oldP.xyz;h=oldP.w;
+          total=oldTotal.xyz;totalStokes=oldStokes;
+          status=int(oldStatus.x);accepted=int(oldStatus.y);maxError=oldStatus.z;depth=oldStatus.w;
+          rayChart=oldFlags.x;reachedExterior=oldFlags.y>0.;
+          transfer=oldTransfer;horizontal=oldHorizontal;vertical=oldVertical;
+          seedBS(x,p,energy,uSpin,uCharge,m,rayDx,rayDp);
+        }
+        for(int i=uSegment.y;i<uSegment.z&&status==0;i++){
+        #else
         for(int i=0;i<4096;i++){
           if(i>=uMaxSteps)break;
+        #endif
           if(m.r>uSkyRadius){status=1;break;}
           vec4 velocity=rayDx;
           // The ingoing chart is regular across the future horizon. Backward
@@ -587,7 +647,11 @@
           // its vertical/radial scales, so a long vacuum step cannot skip a layer.
           // In the empty thermal far field, the embedded error estimator chooses
           // the accepted step. Retain the tighter geometric cap inside matter.
-          float speed=max(1.,length(velocity.xyz)),limit=(uFlow==1&&m.r>uOuter?uFarStep:.22)*m.r/speed;
+          // A redshifted ray can travel much less than one cell per unit
+          // affine time. Convert the 3D cell and geometry limits with its
+          // actual speed, retaining the time bound near a turning point.
+          float floorSpeed=uFlow==2&&uAzimuthalCount>1?clamp(abs(velocity.w),1e-5,1.):1.;
+          float speed=max(floorSpeed,length(velocity.xyz)),limit=(uFlow==1&&m.r>uOuter?uFarStep:.22)*m.r/speed;
           // A ray returning through the central cavity can re-enter the
           // annulus from below ISCO. Resolve this rim just like the outer one.
           if(uResidualDisk&&m.r<=uInner&&radial>0.)
@@ -616,7 +680,7 @@
                 medium=.45*m.r*min(uGrid.y,min(uPolarSpan/uPolarCount,2.*PI*sin(angle)/float(uAzimuthalCount)));
               }else medium=1e30;
             }
-            limit=min(limit,medium*uMediumStep/max(1.,length(velocity.xyz)));
+            limit=min(limit,medium*uMediumStep/speed);
           }
           h=min(h,limit);vec3 nx,np;float nt,error;
           stepBSSeeded(x,p,time,energy,uSpin,uCharge,h,rayDx,rayDp,nx,np,nt,error,m,rayDx,rayDp);
@@ -659,6 +723,16 @@
           #endif
           h*=clamp(.9*pow(uTolerance/max(error,1e-15),1./3.),.5,2.);
         }
+        #ifdef VOLUME_POINTS
+        // Preserve completed rays too. The last pass alone resolves sky,
+        // residual transmission and categorical diagnostics into the image.
+        if(uSegment.z<uMaxSteps){
+          nextX=vec4(x,time);nextP=vec4(p,h);nextTotal=vec4(total,0.);nextStokes=totalStokes;
+          nextStatus=vec4(float(status),float(accepted),maxError,depth);nextFlags=vec4(rayChart,reachedExterior?1.:0.,0.,0.);
+          nextTransfer=transfer;nextHorizontal=horizontal;nextVertical=vertical;
+          return;
+        }
+        #endif
         // Deferred sky: xyz = unit escape direction * g * transmission, w =
         // transmission. The premultiplied form stays meaningful under averaging
         // and bilinear filtering, including next to captured rays (all zero).
@@ -696,10 +770,28 @@
         radiance=vec4(max(total,vec3(0.)),residual);stokes=totalStokes;diagnostic=vec4(float(status),float(accepted),maxError,status==0?metric(x,uSpin,uCharge).r:depth);skyMap=deferred;
       }
       void main(){
+        #ifdef VOLUME_POINTS
+        // Batches reuse the same vertex slots. The offset recovers global
+        // pixel centres. Jitter changes the launch, never the destination.
+        int index=uSegment.x+gl_VertexID;
+        ivec2 pixel=ivec2(index%uResolution.x,index/uResolution.x);
+        vec2 vUv=(vec2(pixel)+.5)/vec2(uResolution);
+        gl_Position=vec4(2.*vUv-1.,0.,1.);gl_PointSize=1.;
+        // The 3×3 edge test only depends on the fixed coarse grid. Carry
+        // its decision in flags.z instead of repeating the texture reads
+        // for every segment. Coarse pixels never consume ray state.
+        bool copyCoarse=uRefine==1&&(uSegment.y==0?!refineEdge(vUv):oldFlags.z>0.);
+        if(copyCoarse&&uSegment.z<uMaxSteps){nextFlags=vec4(0.,0.,1.,0.);return;}
+        #else
         vec2 normal=uRefine!=0&&uResidualDisk?captureNormal(vUv-uJitter):vec2(0.);
         bool rim=dot(normal,normal)>0.;
         if(uRefine==2&&!rim)discard;
-        if(uRefine==1&&!rim&&!refineEdge(vUv)){radiance=filtered(uCoarseImage,vUv);stokes=vec4(0.);diagnostic=vec4(0.);skyMap=uDeferSky==1?filtered(uCoarseSky,vUv):vec4(0.);return;}
+        bool copyCoarse=uRefine==1&&!rim&&!refineEdge(vUv);
+        #endif
+        if(copyCoarse){radiance=filtered(uCoarseImage,vUv);stokes=vec4(0.);diagnostic=vec4(0.);skyMap=uDeferSky==1?filtered(uCoarseSky,vUv):vec4(0.);return;}
+        #ifdef VOLUME_POINTS
+        traceRay(vUv+uJitter);
+        #else
         // On a new view use two points along the normal with pixel variance
         // 1/12. During playback interleave eight strata across frames.
         // Paused refinement uses a four-point rotated grid at one event.
@@ -724,7 +816,17 @@
           if(history.a<0.)radiance.rgb=mix(radiance.rgb,history.rgb,.67);
           radiance=vec4(min(radiance.rgb,vec3(6.e4)),-1.);
         }
+        #endif
       }
+    `;
+    // The 3D kernel writes a one-pixel point per ray. No interpolation
+    // between different physical events or diagnostic codes is permitted.
+    const volumeOutput=`#version 300 es
+      precision highp float;
+      flat in vec4 radiance,stokes,diagnostic,skyMap;
+      layout(location=0) out vec4 light;layout(location=1) out vec4 polarization;
+      layout(location=2) out vec4 status;layout(location=3) out vec4 escapeMap;
+      void main(){light=radiance;polarization=stokes;status=diagnostic;escapeMap=skyMap;}
     `;
     // Bloom pyramid. A bright pass prefilters the image into a base level whose
     // height is fixed relative to the output (540 lines at 1080p, so the halo
@@ -795,6 +897,7 @@
       precision highp float;in vec2 vUv;out vec4 color;
       uniform sampler2D uStatus,uForeground;
       uniform bool uOuterContext;
+      uniform vec4 uLens;uniform float uLensPixel;
       uniform mat3 uContextBasis;
       uniform sampler2D uSkyMap,uSpectrum;uniform samplerCube uSkyNoise;uniform vec2 uOffset,uTurn,uCameraExtent;uniform vec4 uKillingEnergy;uniform float uFootprint;
       ${filter}
@@ -844,6 +947,324 @@
       ${skyGlsl.slice(0,skyGlsl.indexOf("vec2 skyNoise"))}
       void main(){vec2 q=vUv*2.-1.;vec3 direction=normalize(uFace*vec3(q,1.));color=vec4(fbm(direction*9.+4.2),fbm(direction*5.+1.7),0.,1.);}
     `;
+    // Share the preset identifiers between the CPU and display shader.
+    // The vacuum preset has no disk and is graded in the sky pass.
+    const diskStyles={afterglow:0,quasar:1,retrograde:2,extreme:3,charged:4,stellar:5,hotspot:6,plunge:7,m87:8,sgrA:9,jet:10,grmhd3d:11};
+    // Work at display resolution: the transport grid is deliberately much
+    // coarser, especially while dragging. None of this enters Stokes or HDR
+    // readback. Coordinates are in projected shadow radii, with y up.
+    const portraitDisplay=`
+      uniform float uPortrait,uShadowRadius,uElevation,uAzimuth,uDiskClock;
+      uniform int uDiskStyle;
+      uniform float uSpin,uCharge,uDiskScale;
+      uniform vec2 uRoll,uShadowShape,uShadowOrigin;
+      uniform mat3 uDustBasis;
+      float grain(vec2 p){
+        vec3 q=fract(p.xyx*vec3(.1031,.1030,.0973));
+        q+=dot(q,q.yzx+33.33);
+        return fract((q.x+q.y)*q.z);
+      }
+      float wisps(vec2 p){
+        vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+        return mix(mix(grain(i),grain(i+vec2(1,0)),f.x),
+                   mix(grain(i+vec2(0,1)),grain(i+1.),f.x),f.y)-.5;
+      }
+      // Warp elongated bands in orbital coordinates. The circular phase has no
+      // seam at the rear of the disk. Drop frequencies the pixel cannot resolve.
+      float filaments(float radius,vec2 direction){
+        float a=uAzimuth-.24*uDiskClock;
+        // Two orbital rates let thin streams slide past slower eddies.
+        float drift=uAzimuth-.108*uDiskClock;
+        vec2 eddy=mat2(cos(drift),sin(drift),-sin(drift),cos(drift))*direction;
+        vec2 v=mat2(cos(a),sin(a),-sin(a),cos(a))*direction;
+        float bend=wisps(vec2(radius*5.,eddy.y*3.)+eddy.x);
+        float curl=wisps(vec2(radius*14.,v.x*7.)+v.y*3.+bend);
+        float t=radius+.023*bend+.008*curl;
+        // Both radial spacing and the changing direction on a folded limb
+        // limit resolvable detail. A radial derivative alone leaves a comb
+        // of sharp moving glints where the projected bands turn back.
+        float dx=length(vec2(dFdx(t),dFdy(t)));
+        float turn=max(length(dFdx(direction)),length(dFdy(direction)));
+        float footprint=max(dx,.16*turn);
+        float wide=wisps(vec2(16.*t,v.x*3.)+v.y)*(1.-smoothstep(.025,.08,footprint));
+        float narrow=wisps(vec2(60.*t,v.y*9.)+v.x*2.)*(1.-smoothstep(.008,.027,footprint));
+        float fine=wisps(vec2(151.*t,v.x*17.)+v.y*5.)*(1.-smoothstep(.003,.011,footprint));
+        float glint=smoothstep(.21,.47,narrow+.4*fine);
+        return exp(1.13*wide+1.62*narrow+1.78*fine+.57*bend+.4*curl+.31*glint);
+      }
+      vec3 amber(float flux){
+        float e=flux*uExposure;
+        // Keep colour separation in the bright approaching arc. Compress
+        // its highlights gradually before the final sRGB conversion.
+        vec3 copper=mix(vec3(1.,.28,.111),vec3(1.,.665,.34),smoothstep(.035,.58,e));
+        float white=1.-exp(-1.1*max(0.,e-.48));
+        return aces1(e)*mix(copper,vec3(1.,.963,.859),white);
+      }
+      // Sample a sphere through a 3D lattice, avoiding a longitude seam
+      // and stretching at the poles. Keep the Gaussian within its cell
+      // and conserve its integral as the pixel footprint widens.
+      vec3 dustStars(vec3 direction){
+        vec3 p=direction*218.;
+        vec3 cell=floor(p);
+        vec2 id=cell.xy+cell.z*vec2(19.,37.);
+        float seed=grain(id);
+        vec3 delta=fract(p)-.27-.46*vec3(grain(id+3.),grain(id-4.),grain(id+9.));
+        vec3 dx=dFdx(p),dy=dFdy(p);
+        float width=.038+.036*seed;
+        float variance=width*width+.18*(dot(dx,dx)+dot(dy,dy));
+        float scatter=exp(-dot(delta,delta)/variance)*width*width/variance;
+        return vec3(.78,.85,1.)*scatter*(.012+.19*pow(seed,8.));
+      }
+      // Display coordinates follow the same camera roll as the ray launch.
+      vec2 diskPosition(){
+        vec2 offset=gl_FragCoord.xy-.5*uOutput-uShadowOrigin;
+        vec2 p=mat2(uRoll.x,-uRoll.y,uRoll.y,uRoll.x)*offset/uShadowRadius;
+        p.x=(p.x-uShadowShape.x)/uShadowShape.y;
+        return p;
+      }
+      // The hot disks extend much farther than the residual annulus. At
+      // grazing incidence their optically thick foreground covers the core.
+      vec3 hotDisk(vec3 bloom,vec3 stars){
+        vec2 p=diskPosition();
+        float b=max(length(p),.0001),pixel=1./uShadowRadius;
+        float tilt=abs(uElevation),side=uElevation<0.?-1.:1.;
+        float open=smoothstep(.0,.09,tilt),inclination=1.-tilt*tilt;
+        float slope=sqrt(.012+.988*tilt*tilt);
+        vec2 plane=vec2(p.x,side*p.y/slope);
+        float distance=max(length(plane),.0001);
+        vec2 dir=plane/distance;
+        // Spin controls both the gap and the compression of the approaching
+        // side. Fold the far face over the shadow without a polar seam.
+        float fold=.27*(1.+dir.y)*(1.+dir.y)*inclination;
+        float r=b*b/(b*b/distance+fold);
+        float inner=1.36-.29*uSpin+.29*max(-uSpin,0.)-.14*uCharge*uCharge;
+        float t=log(max(r,.1)/inner)+.077*uSpin*dir.x*inclination;
+        float width=max(.041,fwidth(t));
+        float face=smoothstep(-width,width,t);
+        float depth=max(0.,t);
+        float rear=max(0.,dir.y)*inclination;
+        float top=side*p.y/b;
+        float boost=-dir.x*inclination;
+        float freq=1.07+.08*uSpin;
+        float stream=filaments(t*freq+uCharge*.83,dir);
+        vec3 cold=vec3(.085,.22,1.),warm=vec3(.38,.74,1.);
+        float gradient=2.2,power=.78,beaming=.87;
+        // Optical light is spread across the outer disk. The wider inner
+        // cavity of the retrograde disk separates its two emission bands.
+        if(uDiskStyle==${diskStyles.retrograde}){
+          cold=vec3(.32,.15,.64);warm=vec3(.73,.65,1.);
+          gradient=3.8;power=.55;beaming=.68;
+          stream*=.19+1.01*smoothstep(.03,.17,abs(depth-.26));
+        }else if(uDiskStyle==${diskStyles.extreme}){
+          cold=vec3(.18,.21,.86);warm=vec3(.85,.75,.64);
+          gradient=3.6;power=.7;beaming=1.4;
+        }else if(uDiskStyle==${diskStyles.charged}){
+          cold=vec3(.026,.39,.51);warm=vec3(.42,1.,.89);
+          gradient=2.9;power=.55;beaming=.62;
+          stream*=1.+2.*uCharge*exp(-abs(depth-.38)/.048);
+        }else if(uDiskStyle==${diskStyles.stellar}){
+          // X-rays come predominantly from the hottest approaching crescent.
+          cold=vec3(.043,.12,1.);warm=vec3(.084,.69,1.);
+          gradient=4.4;power=.34;beaming=2.28;
+        }else if(uDiskStyle==${diskStyles.hotspot}){
+          cold=vec3(1.,.137,.041);warm=vec3(1.,.53,.17);
+          gradient=3.15;power=.21;beaming=.8;
+        }else if(uDiskStyle==${diskStyles.plunge}){
+          // The orbital example has a finite outer edge and a moving, patchy
+          // source. Let the computed intensity drive the bright clumps.
+          cold=vec3(.8,.095,.06);warm=vec3(1.,.67,.37);
+          gradient=1.95;power=.54;beaming=.46;
+        }
+        vec2 uv=.5+(vUv-.5)/uDiskScale;
+        float source=filtered(uImage,uv).r;
+        float gas=power*(.17+.83*stream)*exp(beaming*boost-(gradient+2.3*rear)*depth);
+        if(uDiskStyle==${diskStyles.plunge})gas*=(.25+2.1*sqrt(source/(source+.27)))*(1.-smoothstep(2.5,4.65,r));
+        else gas*=.72+.63*sqrt(source/(source+.21));
+        float veil=exp(-abs(p.y)*5.7)*(1.-open);
+        float disk=open*face*gas;
+        if(open<1.){
+          // In the edge-on foreground use parallel streaks. Polar stream
+          // directions become singular at the centre of the projected sheet.
+          float height=p.y+.004*p.x*p.x;
+          float threads=filaments(height*1.12,normalize(vec2(p.x,-2.)));
+          disk+=veil*(.39+.31*threads)*exp(-.36*abs(p.x));
+        }
+        float transmission=(1.-veil)*(1.-open*face*(1.-smoothstep(.11,1.45,depth)));
+        float gap=b-1.104-.16*max(-uSpin,0.);
+        float echo=smoothstep(-.025,.042,gap)*exp(-9.*max(gap,0.)-.69*p.x/b*inclination);
+        echo*=filaments(2.1*gap,p/b)*(1.-open*inclination*smoothstep(-.68,.04,top));
+        disk+=transmission*echo*mix(.6,.16,open);
+        float haze=.035*open*exp(-abs(t)/.22+.67*boost)+.062*luminance(bloom);
+        if(uDiskStyle==${diskStyles.hotspot}){
+          // Only the ray integral knows the emitting phase and arrival delay.
+          // Lift compact excess light above the local orbital background.
+          vec2 stepUV=vec2(.27*uShadowRadius/(uOutput.x*uDiskScale),0.);
+          float base=.5*(filtered(uImage,uv-stepUV).r+filtered(uImage,uv+stepUV).r);
+          float excess=max(0.,source-base);
+          disk+=.12*source+1.27*excess/(1.+2.45*base);
+        }
+        float flux=(disk+haze)*uExposure;
+        vec3 tint=mix(cold,warm,smoothstep(.03,.59,flux));
+        vec3 color=aces1(flux)*mix(tint,vec3(1.),smoothstep(.49,2.4,flux));
+        float d=abs(b-1.),sigma=clamp(.0048,.61*pixel,1.08*pixel);
+        float rim=exp(-.5*d*d/(sigma*sigma))+.051*exp(-d/.024)+.014*exp(-d/.072);
+        if(uDiskStyle==${diskStyles.extreme}){
+          // Resolve successive narrow arcs only where the pixels allow it.
+          float separation=.036+.048*(1.+p.x/b)*abs(uSpin);
+          float delta=b-1.-separation;
+          rim+=.41*exp(-.5*delta*delta/(sigma*sigma))*smoothstep(2.,5.,separation/pixel);
+        }
+        rim*=transmission*exp((.74*open*top-.9*p.x/b)*inclination-.76);
+        color+=mix(warm,vec3(1.),.32)*aces1(rim*uExposure);
+        if(uAddStars!=0){
+          vec2 q=(vUv-.5)*(1.-.58/(b*b+.4));
+          // The orbiting finite disk occults the physical sky at a hard
+          // outer radius. Keep its stellar points above the softer outskirts.
+          if(uDiskStyle==${diskStyles.plunge})stars*=smoothstep(.15,.7,stars.r);
+          vec3 field=tone((uBand==3?stars.rrr:stars)*.29*uSkyExposure)+vec3(.0023,.003,.0044);
+          field+=uSkyExposure*dustStars(normalize(uDustBasis*vec3(q,1.)));
+          color+=field*smoothstep(1.04,1.9,b)*transmission;
+        }
+        return color;
+      }
+      // Keep the recorded structure: pixels without radio emission receive
+      // no plasma light. A compressive curve reveals the dim jet sheath
+      // without clipping the approaching side or inventing a disk outline.
+      vec3 radioFlow(vec3 light,vec3 stars){
+        vec2 p=diskPosition();
+        float r=max(length(p),.0001);
+        // Filter the radio ridge before expanding very dark values. A
+        // compact cross removes subpixel pinholes along the shadow.
+        vec2 texel=1./vec2(textureSize(uImage,0));
+        vec2 x=vec2(texel.x,0.),y=vec2(0.,texel.y);
+        float local=filtered(uImage,vUv+x).r+filtered(uImage,vUv-x).r+
+                    filtered(uImage,vUv+y).r+filtered(uImage,vUv-y).r;
+        float flux=max(0.,(.52*light.r+.12*local)*uExposure);
+        vec3 low=vec3(.48,.019,.009),mid=vec3(1.,.26,.033),high=vec3(1.,.89,.56);
+        float gain=4.4;
+        if(uDiskStyle==${diskStyles.sgrA}){
+          low=vec3(.43,.013,.036);mid=vec3(1.,.141,.052);high=vec3(1.,.8,.54);
+          gain=3.9;
+        }else if(uDiskStyle==${diskStyles.jet}){
+          low=vec3(.14,.045,.25);mid=vec3(1.,.197,.045);high=vec3(1.,.914,.8);
+          gain=4.4;
+        }else if(uDiskStyle==${diskStyles.grmhd3d}){
+          // The finite native volume has much lower 230 GHz intensity.
+          low=vec3(.29,.021,.056);mid=vec3(1.,.265,.051);high=vec3(1.,.9,.66);
+          flux*=29.;gain=2.5;
+        }
+        float ridge=log(1.+flux*15.);
+        float thread=filaments(r+.018*ridge,p/r);
+        float eddy=wisps(p*8.+.25*ridge)+.45*wisps(p*25.+.42*ridge);
+        float slope=uDiskStyle==${diskStyles.grmhd3d}?.72:.53;
+        float value=1.-exp(-gain*pow(flux,slope)*(.86+.14*thread)*exp(.39*eddy));
+        vec3 tint=mix(low,mid,smoothstep(.18,.72,value));
+        vec3 plasma=mix(tint,high,smoothstep(.66,1.,value))*value*value;
+        if(uDiskStyle==${diskStyles.grmhd3d}){
+          // A narrow, intensity-weighted highlight ties the sparse samples
+          // of the Schwarzschild arc together at native display resolution.
+          float d=(r-1.012)/max(.008,.78/uShadowRadius);
+          plasma+=vec3(1.,.59,.3)*value*.6*exp(-.5*d*d);
+        }
+        if(uAddStars==2){
+          vec2 q=(vUv-.5)*(1.-.5/(r*r+.42));
+          vec3 field=tone(stars*.28*uSkyExposure)+vec3(.0015,.002,.0036);
+          field+=dustStars(normalize(uDustBasis*vec3(q,1.)))*uSkyExposure;
+          plasma+=field*smoothstep(.96,1.55,r)*(1.-smoothstep(.04,.51,value));
+        }
+        return plasma;
+      }
+      vec3 afterglow(vec3 light,vec3 bloom,vec3 stars,vec3 direct){
+        vec2 p=diskPosition();
+        float b=max(length(p),.0001),pixel=1./uShadowRadius;
+        // Keep the front disk thin but finite at zero elevation. As we pass
+        // through the plane, its two lensed arcs become symmetric.
+        float tilt=abs(uElevation),open=smoothstep(0.,.043,tilt);
+        // Narrow the foreground toward the traced projection before
+        // returning to direct transport near the outer disk.
+        float lift=smoothstep(0.,.07,tilt)*smoothstep(.48,1.,uPortrait);
+        float slope=mix(max(.023,.7*tilt),sqrt(.024+.976*tilt*tilt),lift);
+        vec2 plane=vec2(p.x,p.y/slope);
+        float distance=max(length(plane),.0001);
+        vec2 dir=plane/distance;
+        float side=uElevation<0.?-1.:1.;
+        float farSide=dir.y*side;
+        float bend=.269*(1.+farSide)*(1.+farSide)*(1.-tilt*tilt);
+        float r=b*b/(b*b/distance+bend);
+        float t=log(max(r,.1)/1.19);
+        float stream=filaments(t,vec2(dir.x,farSide));
+        float width=max(.036,fwidth(t));
+        float face=smoothstep(-width,width,t);
+        float inner=max(t,0.);
+        float boost=exp(-.69*dir.x*(1.-tilt));
+        float mri=luminance(light);
+        float source=.78+.34*sqrt(mri/(.35+mri));
+        // Let cooler diffuse light fill the space between the outer threads.
+        float disk=open*face*boost*source*(1.42*stream*exp(-5.1*inner)+(.105*stream+.092)*exp(-1.34*inner));
+        float rear=max(0.,farSide)*(1.-tilt);
+        disk*=1.+1.86*rear*max(0.,-p.x/b);
+        disk*=exp(-2.95*rear*rear*inner)*(1.-smoothstep(5.5,9.,r));
+        // The central sheet needs a finite footprint even as the two
+        // projected faces pass through each other at grazing incidence.
+        float front=1.26*slope*(1.-smoothstep(.65,1.55,abs(p.x)));
+        if(open<1.){
+          // At grazing incidence orbital coordinates collapse to a line.
+          // Resolve a thin core and a softer atmosphere in screen height,
+          // using the same moving threads on both sides of zero elevation.
+          float h=p.y+side*front*open;
+          float thread=filaments(h*1.32,normalize(vec2(p.x,-2.)));
+          float waist=1.58*exp(-abs(h)*52.)+.39*exp(-abs(h)*14.);
+          disk+=waist*(.62+.38*thread)*(1.-open)*exp(-.54*abs(p.x)-.23*p.x);
+        }
+
+        // The returned image sits behind the optically thicker foreground.
+        float top=p.y*side/b;
+        float back=1.-open*smoothstep(-.68,.04,top);
+        float gap=b-1.132;
+        float echo=back*smoothstep(-.03,.055,gap)*exp(-8.7*max(gap,0.));
+        echo*=mix(1.45,.38,open)*source*filaments(2.3*gap,p/b)*exp(-.57*p.x/b);
+        float passage=1.-open*face*(1.-smoothstep(.14,1.86,inner));
+        // Evaluate the critical curve analytically at output resolution.
+        // A Gaussian pixel footprint keeps the core continuous at phone size.
+        float d=abs(b-1.);
+        float sigma=clamp(.0048,.61*pixel,1.08*pixel);
+        float edge=exp(-.5*d*d/(sigma*sigma));
+        float halo=(.068*exp(-d/.019)+.012*exp(-d/.08));
+        float rim=.89*edge+halo*clamp(135.*pixel,.35,1.);
+        rim*=exp((1.32*top*open-.61*p.x/b)*(1.-tilt)-.72);
+        float haze=.036*open*exp(-abs(t)/.245)*boost+.14*luminance(bloom);
+        haze+=.014*exp(-abs(b-1.15)/.19);
+        vec3 gas=amber(disk+passage*echo+haze);
+        vec3 ring=vec3(1.,.77,.45)*aces1(rim*passage*uExposure);
+        float sky=smoothstep(1.04,1.9,b)*passage;
+        vec3 field=tone(stars*(.21+.25*smoothstep(.1,.8,luminance(stars)))*uSkyExposure);
+        if(uAddStars==1){
+          vec2 q=(vUv-.5)*(1.-.58/(b*b+.4));
+          field+=vec3(.0014,.0019,.0033)+uSkyExposure*dustStars(normalize(uDustBasis*vec3(q,1.)));
+        }
+        // Cross-fade the two views of the critical curve with one weight.
+        // Fading the analytic ridge independently leaves a dark gap before
+        // the integrated rays are visible.
+        // Leave the foreground on the disk transition even where it
+        // crosses the arc, so its opaque band has no circular cutout.
+        float nearRim=(1.-smoothstep(.06,.19,d))*(1.-smoothstep(.03,.15,-top)*smoothstep(-.72,-.44,top));
+        float blend=mix(smoothstep(0.,.66,uPortrait),smoothstep(0.,.15,uPortrait),nearRim*passage);
+        // Align a narrow reconstruction filter with the projected tangent.
+        // The transport grid undersamples the thin return image just inside
+        // the main ridge. Release the filter before switching to direct rays.
+        vec2 normal=vec2(dFdx(b),dFdy(b))/pixel;
+        float resolve=(1.-smoothstep(.022,.05,d))*smoothstep(0.,.035,uPortrait);
+        if(resolve>0.&&blend<1.){
+          vec2 tangent=vec2(-normal.y,normal.x);
+          vec2 outer=(1.8*tangent+.55*normal)/uOutput;
+          vec2 innerStep=(.75*tangent-.55*normal)/uOutput;
+          vec3 avg=.25*(filtered(uImage,vUv+outer).rgb+filtered(uImage,vUv-outer).rgb
+                      +filtered(uImage,vUv+innerStep).rgb+filtered(uImage,vUv-innerStep).rgb);
+          direct=mix(direct,tone((min(avg+stars,vec3(6e4))+bloom)*uExposure),.84*resolve);
+        }
+        return mix(direct,gas+ring+field*sky,blend);
+      }
+    `;
     const display=`#version 300 es
       precision highp float;in vec2 vUv;out vec4 color;
       uniform sampler2D uImage,uStokes,uDiagnostic,uGlow,uStars;uniform vec2 uOutput;uniform float uExposure,uSkyExposure;uniform int uBand,uDisplay,uDither,uAddStars;
@@ -882,6 +1303,7 @@
         float mapped=aces1(peak);
         return mix(c*(mapped/peak),vec3(mapped),.85*smoothstep(.8,6.,peak));
       }
+      ${portraitDisplay}
       vec3 encode(vec3 c){c=clamp(c,0.,1.);return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(.0031308,c));}
       float interleavedNoise(vec2 p){return fract(52.9829189*fract(dot(p,vec2(.06711056,.00583715))));}
       // Intensity false colour. Radio keeps the EHT-style afterglow ramp, X-ray
@@ -894,10 +1316,16 @@
       }
       void main(){
         vec3 light=filtered(uImage,vUv).rgb,bloom=filtered(uGlow,vUv).rgb;
-        if(uEdgeRadius>0.)light=contourLight(light);
-        if(uAddStars==1)light=min(light+texture(uStars,vUv).rgb,vec3(6e4));
-        vec3 rgb=tone((light+bloom)*uExposure);
-        if(uBand!=0)rgb=falseColor(aces1(((light+bloom)*uExposure).r),uBand);
+        // A fully graded hot disk samples its own cropped source below.
+        // Filtering the uncropped image here would be discarded by the mix.
+        bool cropped=uPortrait==1.&&uDiskStyle!=${diskStyles.afterglow}&&uDiskStyle<=${diskStyles.plunge};
+        if(uEdgeRadius>0.&&!cropped)light=contourLight(light);
+        vec3 stars=uAddStars!=0?texture(uStars,vUv).rgb:vec3(0.);
+        // Keep the disk separate for grading, but include the deferred sky in
+        // the bolometric intensity just as in the in-loop integration.
+        vec3 combined=uAddStars==1?min(light+stars,vec3(6e4)):light;
+        vec3 exposed=(combined+bloom)*uExposure;
+        vec3 rgb=uBand==0?tone(exposed):falseColor(aces1(exposed.r),uBand);
         if(uDisplay==1){
           vec2 cell=floor(gl_FragCoord.xy/24.),center=(cell+.5)*24.;vec4 s=filtered(uStokes,center/uOutput);
           float degree=length(s.yz)/max(1e-12,s.x),angle=.5*atan(s.z,s.y);
@@ -912,7 +1340,12 @@
         // so it never enters the source radiance or the Stokes readout.
         if(uAddStars==2){
           float visibility=1.-smoothstep(.01,.36,max(rgb.r,max(rgb.g,rgb.b)));
-          rgb+=visibility*tone(texture(uStars,vUv).rgb*uSkyExposure);
+          rgb+=visibility*tone(stars*uSkyExposure);
+        }
+        if(uPortrait>0.){
+          if(uDiskStyle==${diskStyles.afterglow})rgb=afterglow(light,bloom,stars,rgb);
+          else if(uDiskStyle<=${diskStyles.plunge})rgb=mix(rgb,hotDisk(bloom,stars),uPortrait);
+          else rgb=mix(rgb,radioFlow(light,stars),uPortrait);
         }
         rgb=encode(rgb);
         // Triangular dither hides 8-bit banding in the dark gradients. It fades out
@@ -959,19 +1392,101 @@
       }
     `;
     const resources=[];
-    function program(vs,fs){
-      const shader=(type,text)=>{const s=gl.createShader(type);gl.shaderSource(s,text);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){const error=gl.getShaderInfoLog(s);gl.deleteShader(s);throw new Error(error);}return s;};
-      const v=shader(gl.VERTEX_SHADER,vs),f=shader(gl.FRAGMENT_SHADER,fs),p=gl.createProgram();gl.attachShader(p,v);gl.attachShader(p,f);gl.linkProgram(p);gl.deleteShader(v);gl.deleteShader(f);
-      if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));resources.push(()=>gl.deleteProgram(p));
-      const uniforms={};for(let i=0;i<gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i++){const name=gl.getActiveUniform(p,i).name;uniforms[name.replace(/\[0\]$/,"")]=gl.getUniformLocation(p,name);}return {p,u:uniforms};
+    // Submit all links sharing a vertex shader before the first blocking
+    // status query, so the driver can overlap compilation of the passes.
+    function compile(type,source){
+      const shader=gl.createShader(type);
+      gl.shaderSource(shader,source);gl.compileShader(shader);
+      return shader;
+    }
+    function linkPrograms(vertexSource,fragments,varyings){
+      const vs=compile(gl.VERTEX_SHADER,vertexSource);
+      const pending=Object.entries(fragments).map(([name,source])=>{
+        const p=gl.createProgram(),fs=compile(gl.FRAGMENT_SHADER,source);
+        gl.attachShader(p,vs);gl.attachShader(p,fs);
+        if(varyings)gl.transformFeedbackVaryings(p,varyings,gl.INTERLEAVED_ATTRIBS);
+        gl.linkProgram(p);
+        return {name,p,fs};
+      });
+      const result={};
+      try{
+        for(const {name,p,fs} of pending){
+          if(!gl.getProgramParameter(p,gl.LINK_STATUS)){
+            const error=[gl.getProgramInfoLog(p),gl.getShaderInfoLog(vs),gl.getShaderInfoLog(fs)].filter(Boolean).join("\n");
+            throw new Error(error||"Physical renderer shader link failed: "+name);
+          }
+          const u={},count=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);
+          for(let i=0;i<count;i++){
+            const uniform=gl.getActiveUniform(p,i).name;
+            u[uniform.replace(/\[0\]$/,"")]=gl.getUniformLocation(p,uniform);
+          }
+          result[name]={p,u};
+        }
+      }catch(error){
+        for(const item of pending)gl.deleteProgram(item.p);
+        throw error;
+      }finally{
+        gl.deleteShader(vs);
+        for(const item of pending)gl.deleteShader(item.fs);
+      }
+      for(const {p} of pending)resources.push(()=>gl.deleteProgram(p));
+      return result;
     }
     // Compile the gray intensity kernel separately so unused polarization work
     // cannot remain in a runtime branch. GRMHD always uses the full program.
     // A test-only unseeded variant recomputes the same first derivative each
     // step, allowing scientific comparisons without adding a runtime GPU branch.
-    const integratedFragment=verification.forceUnseededBS?fragment.replace("stepBSSeeded(x,p,time,energy,uSpin,uCharge,h,rayDx,rayDp,nx,np,nt,error,m,rayDx,rayDp);","stepBS(x,p,time,energy,uSpin,uCharge,h,nx,np,nt,error);seedBS(nx,np,energy,uSpin,uCharge,m,rayDx,rayDp);"):fragment;
+    const integratedKernel=verification.forceUnseededBS?rayKernel.replace("stepBSSeeded(x,p,time,energy,uSpin,uCharge,h,rayDx,rayDp,nx,np,nt,error,m,rayDx,rayDp);","stepBS(x,p,time,energy,uSpin,uCharge,h,nx,np,nt,error);seedBS(nx,np,energy,uSpin,uCharge,m,rayDx,rayDp);"):rayKernel;
     const filteredFragment=source=>floatLinear?source:source.replace("#version 300 es","#version 300 es\n#define MANUAL_IMAGE_FILTER");
-    const sampledFragment=floatLinear?integratedFragment:integratedFragment.replace("#version 300 es","#version 300 es\n#define DISK_MANUAL_INTERPOLATION\n#define MANUAL_IMAGE_FILTER"),traceProgram=program(vertex,sampledFragment),scalarProgram=program(vertex,sampledFragment.replace("#version 300 es","#version 300 es\n#define THERMAL_SCALAR")),displayProgram=program(vertex,filteredFragment(display)),glowPrefilterProgram=program(vertex,filteredFragment(glowPrefilter)),glowDownProgram=program(vertex,glowDown),glowUpProgram=program(vertex,glowUp),skyProgram=program(vertex,filteredFragment(skyComposite)),skyBakeProgram=program(vertex,skyNoiseBake),accumulateProgram=program(vertex,accumulate),resolveProgram=program(vertex,resolve);
+    const sampledKernel=floatLinear?integratedKernel:integratedKernel.replace("#version 300 es","#version 300 es\n#define DISK_MANUAL_INTERPOLATION\n#define MANUAL_IMAGE_FILTER");
+    const {traceProgram,scalarProgram,displayProgram,glowPrefilterProgram,glowDownProgram,glowUpProgram,skyProgram,skyBakeProgram,accumulateProgram,resolveProgram}=linkPrograms(vertex,{
+      traceProgram:sampledKernel,
+      scalarProgram:sampledKernel.replace("#version 300 es","#version 300 es\n#define THERMAL_SCALAR"),
+      displayProgram:filteredFragment(display),
+      glowPrefilterProgram:filteredFragment(glowPrefilter),glowDownProgram:glowDown,glowUpProgram:glowUp,
+      skyProgram:filteredFragment(skyComposite),skyBakeProgram:skyNoiseBake,
+      accumulateProgram:accumulate,resolveProgram:resolve
+    });
+    let volumeProgram=null,rayBuffers=null;
+    // Two 3 MiB buffers bound both memory and the longest individual draw.
+    // Each transform-feedback record is 12 vec4s in vertex location order,
+    // with the transfer matrix occupying four consecutive locations.
+    const VOLUME_BATCH=16384,VOLUME_STEPS=verification.forceSingleVolumePass?4096:128;
+    const rayVaryings=["nextX","nextP","nextTotal","nextStokes","nextStatus","nextFlags","nextTransfer","nextHorizontal","nextVertical"];
+    function createRayBuffer(){
+      const buffer=gl.createBuffer(),vao=gl.createVertexArray();
+      resources.push(()=>{gl.deleteVertexArray(vao);gl.deleteBuffer(buffer);});
+      if(!buffer||!vao)throw new Error(`Cannot allocate volume ray storage (WebGL ${gl.getError()})`);
+      const slots=12,vectorBytes=4*Float32Array.BYTES_PER_ELEMENT,stride=slots*vectorBytes;
+      gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+      try{
+        gl.bufferData(gl.ARRAY_BUFFER,stride*VOLUME_BATCH,gl.DYNAMIC_COPY);
+        for(let i=0;i<slots;i++){
+          gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,4,gl.FLOAT,false,stride,i*vectorBytes);
+        }
+        const error=gl.getError();
+        if(error!==gl.NO_ERROR)throw new Error(`Cannot initialize volume ray storage (WebGL ${error})`);
+      }finally{
+        gl.bindVertexArray(null);gl.bindBuffer(gl.ARRAY_BUFFER,null);
+      }
+      return {buffer,vao};
+    }
+    function prepareVolumeProgram(){
+      // The program and its two buffers are created synchronously as a unit.
+      // Roll back only this attempt so a reset cannot reuse an empty buffer
+      // and the full-screen passes remain available to other presets.
+      const start=resources.length;
+      try{
+        const buffers=[createRayBuffer(),createRayBuffer()];
+        const pointKernel=sampledKernel.replace("#version 300 es","#version 300 es\n#define VOLUME_POINTS");
+        const program=linkPrograms(pointKernel,{volume:volumeOutput},rayVaryings).volume;
+        rayBuffers=buffers;
+        volumeProgram=program;
+      }catch(error){
+        resources.splice(start).reverse().forEach(cleanup=>cleanup());
+        throw error;
+      }
+    }
     const quad=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,quad);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]),gl.STATIC_DRAW);resources.push(()=>gl.deleteBuffer(quad));
     gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
     const textures=new Set();
@@ -997,8 +1512,8 @@
     const profileCache=new Map(),spectrumCache=new Map(),gpuJobs=[];
     let glowLevels=[],accumulationTargets=[],accumulationIndex=0,displayKey="",glowKey="",progressiveKey="",progressiveSamples=0;
     let skyTargets={},skyKey="",skyDeferred=false,skyLit=false,traceJitter=[0,0],skyNoiseTexture=null,skyInteractiveMs=null,traceYaw=0,skyTurn=0;
-    let skyCameraExtent,skyKillingEnergy,visibleSkySpectrum,contextBasis;
-    let refineTarget=null,refineValid=false,taaTargets=[],taaIndex=0,taaValid=false,taaFrame=0,volumeFence=null;
+    let skyCameraExtent,skyKillingEnergy,visibleSkySpectrum,contextBasis,traceLens;
+    let refineTarget=null,refineValid=false,taaTargets=[],taaIndex=0,taaValid=false,taaFrame=0,volumeFrame=null;
     let diagnosticRequested=false,diagnosticTimer=0,lastDiagnosticAt=-Infinity,budgetLevel=BUDGET_SCALES.length-1,gpuBudgetMs=null,gpuBudgetAt=0,gpuBudgetSamples=0,budgetSamplesUsed=0,budgetRegime="";
     // Scientific oracles keep their deterministic center ray unless they opt
     // into the separate display-sampling checks. Four symmetric rays have zero
@@ -1041,7 +1556,7 @@
       return state.display==="intensity"&&((m.flow==="thermal"&&!verification.forceFullThermal)||m.flow==="vacuum");
     }
     function observer(m,yaw=(state.yaw||0)+(state.drift||0)){
-      const key=[modelKey,state.tilt,state.viewZoom??state.zoom,state.flightRadius,state.observer,state.look,yaw].join(":");
+      const key=[modelKey,state.tilt,state.viewZoom??state.zoom,state.flightRadius,state.flightLens,state.flightStartRadius,state.observer,state.look,yaw].join(":");
       if(key!==cameraKey){cameraKey=key;cachedCamera=A.camera({...state,yaw,drift:0},m);metrics.observerBuilds++;}return cachedCamera;
     }
     function discardFluidTextures(){
@@ -1089,11 +1604,20 @@
         const {records,metadata}=data,n=records.length/RECORD_COMPONENTS,nextHistoryFrameCount=metadata.times.length;
         const nr=metadata.resolution[0],nt=metadata.resolution[1],np=metadata.resolution[2]??1,cells=nr*nt,cacheSlots=np>1?0:MAX_DYNAMIC_SLOTS,nextFluidLayerCount=(nextHistoryFrameCount+cacheSlots)*np;
         if(n!==cells*np*nextHistoryFrameCount)throw new Error("GRMHD history has an unexpected record count");
+        // Only compile the point path after a native history has passed the
+        // capacity and integrity checks. Other scenes never pay for it.
+        if(m.flow==="grmhd3d"&&!volumeProgram)prepareVolumeProgram();
         simulation=data;historyFrameCount=nextHistoryFrameCount;fluidLayerCount=nextFluidLayerCount;
         metrics.solverTextureBytes=3*cells*fluidLayerCount*RGBA_COMPONENTS*Float32Array.BYTES_PER_ELEMENT;metrics.solverCpuCacheBytes=cacheSlots*cells*RECORD_COMPONENTS*Float32Array.BYTES_PER_ELEMENT;metrics.historyCpuBytes=records.byteLength+(data.velocities?.byteLength??0);metrics.solverMemoryBytes=metrics.solverTextureBytes+metrics.solverCpuCacheBytes;metrics.totalDataMemoryBytes=metrics.solverMemoryBytes+metrics.historyCpuBytes;
         fluidTextures=Array.from({length:3},(_,field)=>{
           const packed=field===1?(data.velocities||P.velocityTexture(records,metadata)):new Float32Array(n*RGBA_COMPONENTS);
-          if(field!==1)for(let i=0;i<n;i++)packed.set(records.subarray(i*RECORD_COMPONENTS+field*RGBA_COMPONENTS,i*RECORD_COMPONENTS+field*RGBA_COMPONENTS+RGBA_COMPONENTS),i*RGBA_COMPONENTS);
+          // Each history cell interleaves three RGBA fields. Copy the two
+          // raw fields without creating millions of temporary subarray views.
+          if(field!==1){
+            for(let from=field*RGBA_COMPONENTS,to=0;from<records.length;from+=RECORD_COMPONENTS,to+=RGBA_COMPONENTS){
+              for(let c=0;c<RGBA_COMPONENTS;c++)packed[to+c]=records[from+c];
+            }
+          }
           const layers=cacheSlots?new Float32Array(cells*fluidLayerCount*RGBA_COMPONENTS):packed;if(cacheSlots)layers.set(packed);
           return texture(nt,nr,layers,fluidLayerCount);
         });
@@ -1106,7 +1630,7 @@
           const checkpoint=metadata.checkpoint;
           continuation=factory.create({
             historyEndTime:metrics.historyEndTime,
-            workerUrl:"./grmhd-worker.js?v=a230423bb1bd",
+            workerUrl:new URL("./grmhd-worker.js?v=a230423bb1bd",rendererUrl||document.baseURI).href,
             wasmUrl:"./solver/grmhd-runtime.wasm?v=595230cc66eb",
             checkpointUrl:"./data/grmhd-torus.checkpoint.bin.gz?v=cca0365c3cb7",
             checkpointSpec:{sha256:checkpoint?.sha256,time:checkpoint?.time,stateCount:checkpoint?.stateCount,boundaryRows:checkpoint?.boundaryRows,boundaryWidth:checkpoint?.boundaryWidth,cells:metadata.resolution?.[0]*metadata.resolution?.[1],components:metadata.components?.length},
@@ -1205,6 +1729,15 @@
       CUBE_FACES.forEach((face,i)=>{gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_CUBE_MAP_POSITIVE_X+i,t,0);gl.uniformMatrix3fv(skyBakeProgram.u.uFace,false,face);gl.drawArrays(gl.TRIANGLES,0,6);});
       gl.deleteFramebuffer(fbo);resources.push(()=>gl.deleteTexture(t));return t;
     }
+    // A distant critical-cone approximation in the trace's lens units.
+    // Perspective, aberration and the spin offset apply equally to the
+    // vacuum sky and to the disk; close views use the integrated rays.
+    function projectedShadow(model){
+      const spin=model.spin*Math.cos(state.tilt*Math.PI/180);
+      const speed=Math.sqrt(2/metrics.observerDistance);
+      const radius=Math.sqrt(27)*(1-model.charge**2/6)*Math.sqrt(1-speed*speed);
+      return {radius:radius/(state.observer==="infall"?1+speed:1),offset:.125*spin,aspect:1-.055*spin*spin};
+    }
     // Disk light plus the star field. Settled frames evaluate it once per output
     // pixel; interactive frames cap it at one megapixel so the sky pass cannot
     // take the ray budget during a drag. The escape map itself stays RGBA32F
@@ -1215,6 +1748,13 @@
       let sky=skyTargets[kind];if(sky?.width!==width||sky?.height!==height){deleteTarget(sky);sky=skyTargets[kind]=createTarget(width,height,1,gl.RGBA16F);}
       skyNoiseTexture??=bakeSkyNoise();
       const p=skyProgram,started=performance.now();gl.bindFramebuffer(gl.FRAMEBUFFER,sky.fbo);gl.viewport(0,0,width,height);gl.useProgram(p.p);
+      const model=sceneModel(),distance=metrics.observerDistance;
+      const vacuum=enhanced&&model.flow==="vacuum"&&state.band==="visible"&&state.display==="intensity"&&distance>22;
+      if(vacuum){
+        const shadow=projectedShadow(model);
+        gl.uniform4f(p.u.uLens,Math.min(1,(distance-22)/22),distance/shadow.radius,shadow.offset,shadow.aspect);
+        gl.uniform1f(p.u.uLensPixel,size.width/(width*traceLens*shadow.radius));
+      }else gl.uniform4f(p.u.uLens,0,0,0,1);
       // Creating the LUT binds the active 2D unit, so allocate it before
       // assigning the foreground and status samplers on the first band change.
       if(opticalBackdrop())visibleSkySpectrum??=texture(768,1,A.spectralTable("visible",6500).data);
@@ -1255,10 +1795,11 @@
     function refineEdges(size,quality){
       // Trace finer than the coarse grid only where an edge needs it. If the coarse
       // grid already nears the output resolution there is nothing to gain.
-      const scale=Math.min(sceneModel().diskTemperature?3:2,size.width/target.width);
+      const model=sceneModel(),scale=Math.min(model.diskTemperature?3:2,size.width/target.width);
       if(scale<1.2){refineValid=false;return;}
-      const area=target.width*target.height*scale*scale,limit=scale*Math.min(1,Math.sqrt(4.2e6/area));
-      render(size,quality,[0,0],{width:Math.round(target.width*limit),height:Math.round(target.height*limit)});
+      const cap=model.flow==="grmhd3d"?128000:4.2e6;
+      const area=target.width*target.height*scale*scale,limit=scale*Math.min(1,Math.sqrt(cap/area));
+      render(size,quality,target,[0,0],{width:Math.round(target.width*limit),height:Math.round(target.height*limit)});
       refineValid=true;displayKey="";glowKey="";skyKey="";
     }
     // Halo profile: weight of each pyramid level, finest first. Level k has
@@ -1312,11 +1853,21 @@
       metrics.unfinishedRays=unfinished;metrics.invalidRays=invalid;// Keep the original diagnostic frame/time fields beside the buffer version.
       metrics.diagnosticFrame=frame;metrics.diagnosticVersion=version;metrics.diagnosticTime=time;metrics.diagnosticCurrent=version===renderVersion;
     }
+    // One fence serves both the queue limit and completed-frame timing.
+    // Poll it at frame entry as well as on the timer so a just-finished
+    // frame need not wait another display refresh for the next 8 ms tick.
+    function finishVolumeFrame(now){
+      const status=gl.clientWaitSync(volumeFrame.fence,0,0);
+      if(status===gl.TIMEOUT_EXPIRED)return false;
+      if(status!==gl.WAIT_FAILED&&!verification.disableTimers&&volumeFrame.version===renderVersion){
+        timing("endToEnd",now-volumeFrame.start,"gpu-fence-wall-upper-bound",volumeFrame.version,volumeFrame.frame);
+      }
+      deleteJob(volumeFrame);volumeFrame=null;metrics.volumeGpuBusy=false;
+      return true;
+    }
     function pollGpuJobs(){
       gpuPollTimer=0;if(disposed)return;const now=performance.now(),disjoint=gpuTimer&&gl.getParameter(gpuTimer.GPU_DISJOINT_EXT);let diagnosticFinished=false;
-      if(volumeFence&&gl.clientWaitSync(volumeFence,0,0)!==gl.TIMEOUT_EXPIRED){
-        gl.deleteSync(volumeFence);volumeFence=null;metrics.volumeGpuBusy=false;onNeedsFrame();
-      }
+      if(volumeFrame&&finishVolumeFrame(now))onNeedsFrame();
       // A disjoint event invalidates the controller's previous GPU estimate as
       // well as new queries. Recover via the named wall-time fallback meanwhile.
       if(disjoint){gpuBudgetMs=null;gpuBudgetSamples=0;budgetSamplesUsed=0;}
@@ -1350,7 +1901,7 @@
       }
       metrics.diagnosticPending=gpuJobs.some(job=>job.kind==="diagnostic"&&job.version===renderVersion);
       if(diagnosticFinished&&diagnosticRequested&&!document.hidden)onNeedsFrame();
-      if(gpuJobs.length||volumeFence)gpuPollTimer=setTimeout(pollGpuJobs,8);
+      if(gpuJobs.length||volumeFrame)gpuPollTimer=setTimeout(pollGpuJobs,8);
     }
     function enqueueJob(job){
       gpuJobs.push(job);if(gpuJobs.length>24){
@@ -1379,12 +1930,15 @@
       gl.readBuffer(gl.COLOR_ATTACHMENT2);gl.readPixels(0,0,target.width,target.height,gl.RGBA,gl.FLOAT,0);gl.readBuffer(gl.COLOR_ATTACHMENT0);gl.bindBuffer(gl.PIXEL_PACK_BUFFER,null);
       const fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);enqueueJob({kind:"diagnostic",buffer,fence,length,version:renderVersion,time:state.time,frame:frameCounter});gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.flush();metrics.diagnosticPending=true;metrics.diagnosticReadbacks++;
     }
-    function adaptBudget(active,duration,regime){
+    function adaptBudget(active,duration,regime,useGlow){
       if(!active||Number.isFinite(verification.rayBudget))return;
       if(regime!==budgetRegime){budgetRegime=regime;gpuBudgetMs=null;gpuBudgetSamples=0;budgetSamplesUsed=0;skyInteractiveMs=null;}
       if(gpuTimer&&gpuBudgetMs!==null&&performance.now()-gpuBudgetAt<1000){
-        const reconstruction=taaValid?metrics.reconstructionMs??0:0;
-        ema=gpuBudgetMs*Math.max(1,metrics.raySamples)+reconstruction+(metrics.compositeMs||0)+(metrics.glowMs||0)+(skyLit?skyInteractiveMs??0:0);metrics.budgetTimingSource="gpu-query";
+        // Timing samples from a previous display mode can finish late.
+        // Charge only the passes that the current display will use.
+        const reconstruction=taaValid&&state.display==="intensity"?metrics.reconstructionMs??0:0;
+        const glow=useGlow?metrics.glowMs??0:0;
+        ema=gpuBudgetMs*Math.max(1,metrics.raySamples)+reconstruction+(metrics.compositeMs||0)+glow+(skyLit?skyInteractiveMs??0:0);metrics.budgetTimingSource="gpu-query";
         if(gpuBudgetSamples-budgetSamplesUsed<3)return;budgetSamplesUsed=gpuBudgetSamples;
       }else{
         // Without a valid GPU timer, elapsed frame time is an explicitly named
@@ -1414,12 +1968,7 @@
       metrics.historyMissing=Boolean(dynamic.length&&!keepHistory);
       fluidFrameCache={times,layers,count};fluidFrameCacheDirty=false;return fluidFrameCache;
     }
-    // A fresh trace launches at the current yaw. Progressive samples and edge
-    // refinement extend that same image, so they reuse its launch yaw even when
-    // the view has turned since (see draw()).
-    function render(size,quality,jitter=[0,0],refine=null,continuing=false){
-      if(!refine&&!continuing)traceYaw=(state.yaw||0)+(state.drift||0);
-      const started=performance.now(),m=sceneModel(),camera=observer(m,traceYaw);updateProfile(m);
+    function traceGrid(m,size,quality){
       const requested=state.density||160000;
       // The cold annulus keeps evolving after the camera stops. At the drag
       // minimum its narrow lensed images break up, especially on throttled
@@ -1427,16 +1976,34 @@
       // detail only on the settled view. The GPU fence bounds the backlog.
       const settledDisk=m.diskTemperature&&!state.interacting&&state.display==="intensity";
       const minimum=settledDisk?Math.min(requested,128000):16000;
-      const budget=verification.rayBudget??Math.min(quality?requested*2:Math.max(minimum,requested*budgetScale),quality?650000:240000,size.width*size.height);
-      const scalar=m.flow==="thermal"&&state.display==="intensity"&&!verification.forceFullThermal,p=scalar?scalarProgram:traceProgram,u=p.u;
-      // Decided before the target is sized: only a deferred sky allocates the
+      // For a native volume only the headroom above the drag floor is
+      // adaptive. Scaling the global request first would saturate every tier.
+      const tier=m.flow==="grmhd3d"?A.samplingTier(requested):null;
+      const active=tier?minimum+(tier.volumeActive-minimum)*budgetScale:Math.max(minimum,requested*budgetScale);
+      const paused=Math.min(requested*2,tier?.volumePaused??650000);
+      const budget=verification.rayBudget??Math.min(quality?paused:Math.min(active,240000),size.width*size.height);
+      const aspect=size.width/size.height,height=Math.max(32,Math.floor(Math.sqrt(budget/aspect)));
+      return {width:Math.max(32,Math.floor(height*aspect)),height};
+    }
+    // A fresh trace launches at the current yaw. Progressive samples and edge
+    // refinement extend that same image, so they reuse its launch yaw even when
+    // the view has turned since (see draw()).
+    function render(size,quality,grid,jitter=[0,0],refine=null,continuing=false){
+      if(!refine&&!continuing)traceYaw=(state.yaw||0)+(state.drift||0);
+      const started=performance.now(),m=sceneModel(),camera=observer(m,traceYaw);updateProfile(m);
+      const scalar=m.flow==="thermal"&&state.display==="intensity"&&!verification.forceFullThermal;
+      const full=m.flow==="grmhd3d"&&simulation?volumeProgram:traceProgram;
+      const p=scalar?scalarProgram:full,u=p.u;
+      // Only a deferred sky allocates the extra escape-map attachment.
       if(!refine){skyDeferred=defersSky(m);metrics.skyDeferred=skyDeferred;}
-      const aspect=size.width/size.height,height=Math.max(32,Math.floor(Math.sqrt(budget/aspect))),width=Math.max(32,Math.floor(height*aspect));if(!refine){ensureTarget(width,height);renderVersion++;metrics.renderVersion=renderVersion;metrics.diagnosticCurrent=false;refineValid=false;}
+      const {width,height}=grid;
+      if(!refine){ensureTarget(width,height);renderVersion++;metrics.renderVersion=renderVersion;metrics.diagnosticCurrent=false;refineValid=false;}
       const outWidth=refine?refine.width:width,outHeight=refine?refine.height:height;
       const output=refine?.liveTarget??(refine?ensureRefineTarget(outWidth,outHeight):target);
       gl.bindFramebuffer(gl.FRAMEBUFFER,output.fbo);gl.viewport(0,0,outWidth,outHeight);gl.useProgram(p.p);
       gl.uniform3fv(u.uOrigin,camera.position);gl.uniform4fv(u.uObserver,camera.u);gl.uniform4fv(u.uRight,camera.basis[0]);gl.uniform4fv(u.uUp,camera.basis[1]);gl.uniform4fv(u.uForward,camera.basis[2]);
       const lens=(Number.isFinite(state.flightLens)?Math.min(size.width,size.height)*.028*state.flightLens/camera.r:size.scale)*(camera.framingScale??1);
+      traceLens=lens;
       if(skyDeferred&&!refine&&!continuing){
         // The time covector on the three screen axes and the past-pointing
         // observer determines every pixel's p_t. An axial turn preserves it.
@@ -1464,12 +2031,13 @@
       gl.uniform1i(u.uBand,["visible","xray","radio","bolometric"].indexOf(state.band));if(u.uPolarization!=null)gl.uniform1i(u.uPolarization,m.recorded||state.display!=="intensity"?1:0);
       const planar=m.flow==="grmhd3d"&&m.spin===0&&m.charge===0&&!verification.forceTransportODE;
       gl.uniform1i(u.uPlaneTransport,planar?1:0);metrics.screenTransport=planar?"schwarzschild-plane":"connection-ode";
-      // High-spin grazing rays can follow the cold disc across many fine
-      // in-plane steps. Allow the same headroom as deep orbital escape rays
-      // without changing tolerance, early termination or diagnostic status.
+      // Grazing rays through the cold disk and the tightly framed native
+      // volume may need many small steps near the critical curve. Keep the
+      // same tolerance, early termination and diagnostic status.
       const normalSteps=quality?2048:1200;
-      const raySteps=m.diskTemperature||(m.orbit&&camera.r<m.horizon)?4096:normalSteps;
-      gl.uniform1i(u.uMaxSteps,verification.maxSteps??raySteps);gl.uniform1i(u.uHotspot,state.scene==="hotspot"?1:0);gl.uniform1i(u.uSkyEnabled,skyDeferred||showGalaxy()?1:0);
+      const raySteps=m.diskTemperature||m.flow==="grmhd3d"||(m.orbit&&camera.r<m.horizon)?4096:normalSteps;
+      const maxSteps=Math.min(4096,verification.maxSteps??raySteps);
+      gl.uniform1i(u.uMaxSteps,maxSteps);gl.uniform1i(u.uHotspot,state.scene==="hotspot"?1:0);gl.uniform1i(u.uSkyEnabled,skyDeferred||showGalaxy()?1:0);
       if(u.uStarScale!=null)gl.uniform1f(u.uStarScale,m.starScale??.32);
       const structured=m.diskStructure&&(!m.diskTemperature||metrics.turbulenceStatus==="ready");
       gl.uniform1i(u.uDiskStructure,structured?1:0);gl.uniform1i(u.uResidualDisk,m.diskTemperature?1:0);
@@ -1493,16 +2061,51 @@
         gl.uniform1f(u.uRimPhase,refine.history?phases[taaFrame%phases.length][0]:0);
         gl.uniform2f(u.uFineTexel,1/outWidth,1/outHeight);
         gl.uniform1f(u.uEdgeFloor,.004/(A.scenes[state.scene]?.displayGain||1));
-        gl.drawArrays(gl.TRIANGLES,0,6);
+        drawRays(p,outWidth,outHeight,maxSteps);
         if(refine.liveTarget){metrics.liveRefineBuilds++;return;}
         metrics.refineBuilds++;metrics.refineWidth=outWidth;metrics.refineHeight=outHeight;return;
       }
-      const query=startTiming();gl.drawArrays(gl.TRIANGLES,0,6);finishTiming(query,"trace",performance.now()-started,{interactive:!quality,regime:state.scene+":"+scalar,rays:width*height});
+      const query=startTiming();drawRays(p,outWidth,outHeight,maxSteps);finishTiming(query,"trace",performance.now()-started,{interactive:!quality,regime:state.scene+":"+scalar,rays:width*height});
       metrics.geodesicBuilds++;metrics.traceWidth=width;metrics.traceHeight=height;metrics.raySamples=width*height;metrics.traceQuality=quality?"refined":"interactive";metrics.transferMode=scalar?"scalar-intensity":"full-stokes";metrics.geodesicStepper=verification.forceUnseededBS?"bs32-unseeded":"bs32-fsal";
       metrics.observerDistance=camera.r;metrics.initialObserverDistance=m.initialObserverDistance??80;metrics.computationalRadius=m.outer;metrics.skyRadius=m.skyRadius??150;metrics.observerKind=state.observer;metrics.horizonFade=0;metrics.fluid=m.flow;metrics.observationTime=m.recorded?observationTime:null;metrics.simulationTime=m.recorded?simulationTime:null;metrics.waitingForData=m.recorded&&observationTime>availableTime+1e-6;metrics.movieEnded=m.recorded&&["unavailable","failed","finite-3d"].includes(metrics.continuationStatus)&&observationTime>=availableTime;metrics.cameraProperTime=camera.properTime;
       // Production readback is PBO/fence based; tests use readback() below to
       // obtain all channels synchronously and update exact status counts.
       diagnosticRequested=true;
+    }
+    function drawRays(p,width,height,maxSteps){
+      if(p!==volumeProgram){
+        gl.drawArrays(gl.TRIANGLES,0,6);
+        return;
+      }
+      // On Metal, a tile full of long 3D fragment integrations can time out
+      // and retain the previous image. Run the same kernel once per vertex
+      // in balanced batches, leaving only attachment writes to the fragment.
+      const count=width*height,batch=Math.ceil(count/Math.ceil(count/VOLUME_BATCH));
+      gl.uniform2i(p.u.uResolution,width,height);
+      for(let first=0;first<count;first+=batch){
+        const vertices=Math.min(batch,count-first);
+        let read=0,offset=0;
+        // Only intermediate passes capture state. Unbind the destination
+        // before it becomes the next input. No CPU readback is needed.
+        gl.enable(gl.RASTERIZER_DISCARD);
+        for(;offset+VOLUME_STEPS<maxSteps;offset+=VOLUME_STEPS){
+          gl.bindVertexArray(rayBuffers[read].vao);
+          gl.uniform3i(p.u.uSegment,first,offset,offset+VOLUME_STEPS);
+          gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER,0,rayBuffers[1-read].buffer);
+          gl.beginTransformFeedback(gl.POINTS);
+          gl.drawArrays(gl.POINTS,0,vertices);
+          gl.endTransformFeedback();
+          gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER,0,null);
+          read=1-read;
+          gl.flush();
+        }
+        gl.disable(gl.RASTERIZER_DISCARD);
+        gl.bindVertexArray(rayBuffers[read].vao);
+        gl.uniform3i(p.u.uSegment,first,offset,maxSteps);
+        gl.drawArrays(gl.POINTS,0,vertices);
+        gl.flush();
+      }
+      gl.bindVertexArray(null);
     }
     function draw(size,seconds=0){
       if(disposed||document.hidden)return;
@@ -1514,7 +2117,7 @@
       // this bound, eased zoom queues hundreds of obsolete traces before GPU
       // timing can adapt, eventually exhausting the driver's work queue.
       const limitQueue=volumeBackpressure&&(currentModel.flow==="grmhd3d"||currentModel.diskTemperature);
-      if(limitQueue&&volumeFence)return;
+      if(limitQueue&&volumeFrame&&!finishVolumeFrame(performance.now()))return;
       frameCounter++;const started=performance.now(),duration=lastWall===null?0:started-lastWall;lastWall=started;
       if(currentModel.flow==="grmhd"&&simulation&&continuation){
         const solverActive=!state.paused&&!document.hidden;
@@ -1537,7 +2140,10 @@
       skyLit=separateSky&&showGalaxy();
       metrics.skyLit=skyLit;
       const turnable=!evolving&&separateSky,yaw=(state.yaw||0)+(state.drift||0);
-      const azimuth=turnable?"turn":Math.round(yaw/Math.max(1e-9,driftStep)),key=[state.scene,state.model,state.spin,state.charge,state.tilt,state.viewZoom,state.flightRadius,state.flightLens,azimuth,state.band,state.observer,state.look,state.display,!separateSky&&showGalaxy(),state.density,size.width,size.height,size.scale].join(":");
+      // Volume preset requests can share a tier, or even the same grid
+      // across tiers on a small viewport. Key those by the final grid below.
+      const density=currentModel.flow==="grmhd3d"?0:state.density;
+      const azimuth=turnable?"turn":Math.round(yaw/Math.max(1e-9,driftStep)),key=[state.scene,state.model,state.spin,state.charge,state.tilt,state.viewZoom,state.flightRadius,state.flightLens,state.flightStartRadius,azimuth,state.band,state.observer,state.look,state.display,!separateSky&&showGalaxy(),density,size.width,size.height,size.scale].join(":");
       const changed=key!==geometryKey,active=Boolean(state.interacting||(evolving&&!state.paused));
       if(changed){geometryKey=key;refinementDue=Boolean(state.paused&&!state.interacting);clearTimeout(timer);if(!active&&!state.paused)timer=setTimeout(()=>{refinementDue=true;onNeedsFrame();},180);}
       // Settling a drag, pausing playback and switching the budget can change
@@ -1545,27 +2151,35 @@
       // the quality actually rendered, never an anticipated refinement flag.
       if((lastInteractive&&!state.interacting)||(lastActive&&!active))refinementDue=true;
       lastInteractive=Boolean(state.interacting);lastActive=active;
-      adaptBudget(active,duration,state.scene+":"+(currentModel.flow==="thermal"&&state.display==="intensity"&&!verification.forceFullThermal));
+      const useGlow=state.display==="intensity"||state.display==="linear";
+      adaptBudget(active,duration,state.scene+":"+(currentModel.flow==="thermal"&&state.display==="intensity"&&!verification.forceFullThermal),useGlow);
       let quality=Boolean(!state.interacting&&(state.paused||(!active&&refinementDue)));
       // A refined trace stays valid while the view only turns, so a yaw drag
       // keeps the settled disk instead of dropping to the interactive budget.
       const kept=turnable&&!changed&&Boolean(target)&&refined&&!quality;if(kept)quality=true;
       const temporal=enhanced&&!quality&&active&&state.display==="intensity"&&!verification.sampleJitter;
+      const portrait=enhanced&&state.display==="intensity"&&state.band===currentModel.band;
+      const diskStyle=portrait?diskStyles[state.scene]:undefined;
       const goal=progressiveEnabled&&quality&&state.paused&&!state.interacting&&state.display!=="accuracy"?progressiveLimit:1;
-      const sampleKey=[key,quality,goal,evolving?state.time:0,!quality&&!Number.isFinite(verification.rayBudget)?budgetLevel:0].join(":");
+      const grid=traceGrid(currentModel,size,quality);
+      const sampleKey=[key,quality,goal,evolving?state.time:0,grid.width,grid.height].join(":");
       const retrace=!kept&&(changed||(evolving&&lastTime!==state.time)||quality!==refined||!target||sampleKey!==progressiveKey);
       if(retrace){
         progressiveSamples=0;metrics.progressiveRaySamples=0;
         const jitter=goal>1?STATIC_JITTER[0]:temporal?phases[taaFrame++%phases.length]:(verification.sampleJitter||[0,0]);
-        render(size,quality,jitter);traceJitter=jitter;
+        render(size,quality,grid,jitter);traceJitter=jitter;
         if(temporal){
           // Charge the extra display work to GPU frame time separately
           // from the cost per physical ray, including the live edge pass.
           const begin=performance.now(),query=startTiming();
           const history=resolveTemporal(size,!changed);
           const liveTarget=taaTargets[taaIndex];
-          if(currentModel.diskTemperature&&!verification.skipRefine&&liveTarget.width>target.width*1.2){
-            render(size,false,jitter,{width:liveTarget.width,height:liveTarget.height,liveTarget,history});
+          // At full portrait strength the traced light still drives the gas
+          // and bloom, but the narrow ridge comes from the analytic pixel
+          // footprint. Keep the extra rays for direct views and the handoff.
+          const analyticRim=diskStyle===diskStyles.afterglow&&metrics.observerDistance>=FULL_PORTRAIT_DISTANCE;
+          if(currentModel.diskTemperature&&!analyticRim&&!verification.skipRefine&&liveTarget.width>target.width*1.2){
+            render(size,false,grid,jitter,{width:liveTarget.width,height:liveTarget.height,liveTarget,history});
           }
           finishTiming(query,"reconstruction",performance.now()-begin);
         }else taaValid=false;
@@ -1573,7 +2187,7 @@
         if(goal>1)accumulateSample();progressiveSamples=1;
         lastTime=state.time;refined=quality;
       }else if(!kept&&goal>1&&progressiveSamples<goal){
-        const jitter=STATIC_JITTER[progressiveSamples];render(size,quality,jitter,null,true);traceJitter=jitter;accumulateSample();progressiveSamples++;
+        const jitter=STATIC_JITTER[progressiveSamples];render(size,quality,grid,jitter,null,true);traceJitter=jitter;accumulateSample();progressiveSamples++;
       }
       metrics.progressiveSamples=progressiveSamples;metrics.progressiveRaySamples=progressiveSamples*metrics.raySamples;
       if(!kept&&goal>1&&progressiveSamples<goal)onNeedsFrame();
@@ -1587,29 +2201,88 @@
       // still has an interactive pixel budget. At release rebuild the sky and
       // its bloom even when the final azimuth matches the last drag event.
       const fullSizeSky=skyLit&&refined&&!state.interacting;
-      const nextDisplayKey=[renderVersion,skyLit,skyTurn,fullSizeSky&&size.width*size.height>1e6,state.exposure,state.band,state.display,size.width,size.height].join(":");
+      const extended=currentModel.flow==="thermal"&&!currentModel.diskOuterRadius;
+      const distance=metrics.observerDistance;
+      const applyPortrait=diskStyle!==undefined&&(!currentModel.recorded||simulation)&&!(currentModel.orbit&&observer(currentModel,traceYaw).look==="outward");
+      // For extended disks the visible gap is narrower than the critical
+      // curve. Cross over while the traced gap is still growing, over two
+      // octaves of observer distance (384 -> 96 rg). Finite disks and the
+      // orbiting camera keep their own close approaches.
+      let fade=(distance-22)/(FULL_PORTRAIT_DISTANCE-22);
+      if(extended)fade=Math.log2(distance/96)/2;
+      else if(currentModel.orbit)fade=(distance/currentModel.initialObserverDistance-.44)/.35;
+      const strength=applyPortrait?R.clamp(fade,0,1):0;
+      // Animated optical filaments turn on the display grid. A steady disk
+      // still reuses its full geodesic, sky and glow caches during playback.
+      const movingDisk=extended&&strength>0;
+      const nextDisplayKey=[renderVersion,skyLit,skyTurn,fullSizeSky&&size.width*size.height>1e6,state.exposure,state.band,state.display,size.width,size.height,movingDisk?state.time:0,movingDisk?yaw:0].join(":");
       metrics.frameMs=ema;metrics.budgetScale=budgetScale;
       if(nextDisplayKey===displayKey)return;
       // Both resolutions share the same disk sampling path. Scaling the sky
       // on a horizontal drag must never resample or quantize the disk rim.
       const images=displayImages(),stars=skyLit?renderSky(size,fullSizeSky):null;
       const backdrop=opticalBackdrop();
-      updateGlow(size,images[0],backdrop?null:stars);
+      // Signed Stokes V and categorical diagnostics replace the intensity
+      // colour completely. They need a valid sampler, but no bloom pyramid.
+      if(useGlow)updateGlow(size,images[0],backdrop?null:stars);
       const compositeStarted=performance.now();gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,size.width,size.height);gl.useProgram(displayProgram.p);
-      sampler(displayProgram,"uImage",0,images[0]);sampler(displayProgram,"uStokes",1,images[1]);sampler(displayProgram,"uDiagnostic",2,target.images[2]);sampler(displayProgram,"uGlow",3,glowImage());
+      sampler(displayProgram,"uImage",0,images[0]);sampler(displayProgram,"uStokes",1,images[1]);sampler(displayProgram,"uDiagnostic",2,target.images[2]);sampler(displayProgram,"uGlow",3,useGlow?glowImage():diskTexture);
       gl.uniform1f(displayProgram.u.uEdgeRadius,taaValid||refineValid?1.35:0);
       if(stars)sampler(displayProgram,"uStars",4,stars);else gl.uniform1i(displayProgram.u.uStars,0);
       gl.uniform1i(displayProgram.u.uAddStars,stars?1+Number(backdrop):0);
       gl.uniform1f(displayProgram.u.uSkyExposure,state.exposure||1);
+      gl.uniform1f(displayProgram.u.uPortrait,strength);
+      if(strength>0){
+        const u=displayProgram.u,roll=(currentModel.roll||0)*Math.PI/180,shadow=projectedShadow(currentModel);
+        const launchYaw=extended?yaw:traceYaw,camera=observer(currentModel,launchYaw);
+        const elevation=camera.position[2]/camera.r;
+        let diskScale=1;
+        if(extended){
+          // Fit the drawn rim to the foreground-obscured opening. Its
+          // apparent centre shifts most at grazing incidence. Use the lens
+          // at launch on a journey, where the zoom readout tracks radius.
+          const zoom=Number.isFinite(state.flightLens)?state.flightLens/distance:state.viewZoom;
+          const approach=R.clamp((zoom-1)/2.5,0,1);
+          diskScale=.75*(1+(1-approach)**2);
+          shadow.offset*=1-2*approach**2*(1-Math.abs(elevation));
+        }
+        gl.uniform1i(u.uDiskStyle,diskStyle);
+        // The traced source can be cropped, never stretched past its edges.
+        gl.uniform1f(u.uDiskScale,Math.max(1,diskScale));
+        gl.uniform1f(u.uSpin,currentModel.spin);
+        gl.uniform1f(u.uCharge,currentModel.charge);
+        gl.uniform1f(u.uShadowRadius,diskScale*traceLens*shadow.radius);
+        gl.uniform2f(u.uShadowShape,shadow.offset,shadow.aspect);
+        gl.uniform2f(u.uRoll,Math.cos(roll),Math.sin(roll));
+        gl.uniform1f(u.uElevation,elevation);
+        gl.uniform1f(u.uAzimuth,launchYaw+camera.orbit);
+        // The orbiting observer looks ahead. Project the incoming radial
+        // direction in its local screen so the artwork follows the hole.
+        if(currentModel.orbit){
+          const ray=[...camera.position.map(x=>-x/camera.r),-1];
+          const axis=camera.basis.map(v=>R.metricDot(v,ray,camera.g));
+          const focal=traceLens*camera.r/axis[2];
+          gl.uniform2f(u.uShadowOrigin,axis[0]*focal,axis[1]*focal);
+        }else gl.uniform2f(u.uShadowOrigin,0,0);
+        const focal=traceLens*Math.min(camera.r,80);
+        const scales=[size.width/focal,size.height/focal,1];
+        gl.uniformMatrix3fv(u.uDustBasis,false,camera.basis.flatMap((axis,i)=>axis.slice(0,3).map(x=>x*scales[i])));
+        gl.uniform1f(u.uDiskClock,state.time);
+      }
       const displayGain=A.scenes[state.scene]?.displayGain||1;
       // Exposure only composites existing float buffers and never rebuilds the
       // model, disk/spectrum table, observer or geodesics.
       gl.uniform2f(displayProgram.u.uOutput,size.width,size.height);gl.uniform1i(displayProgram.u.uDither,enhanced?1:0);gl.uniform1f(displayProgram.u.uExposure,(state.exposure||1)*displayGain);
       gl.uniform1i(displayProgram.u.uBand,["visible","xray","radio","bolometric"].indexOf(state.band));gl.uniform1i(displayProgram.u.uDisplay,["intensity","linear","circular","accuracy"].indexOf(state.display));const query=startTiming();gl.drawArrays(gl.TRIANGLES,0,6);finishTiming(query,"composite",performance.now()-compositeStarted);
-      if(!verification.disableTimers){const fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);enqueueJob({kind:"endToEnd",fence,start:started,version:renderVersion,frame:frameCounter});gl.flush();}else timing("endToEnd",performance.now()-started,"cpu-submission",renderVersion,frameCounter);
-      if(limitQueue){
-        volumeFence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);metrics.volumeGpuBusy=true;gl.flush();
-        if(!gpuPollTimer)gpuPollTimer=setTimeout(pollGpuJobs,8);
+      if(verification.disableTimers)timing("endToEnd",performance.now()-started,"cpu-submission",renderVersion,frameCounter);
+      if(limitQueue||!verification.disableTimers){
+        const job={kind:"endToEnd",fence:gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0),start:started,version:renderVersion,frame:frameCounter};
+        if(limitQueue){
+          // The queue guard must outlive the bounded timing history.
+          volumeFrame=job;metrics.volumeGpuBusy=true;
+          if(!gpuPollTimer)gpuPollTimer=setTimeout(pollGpuJobs,8);
+        }else enqueueJob(job);
+        gl.flush();
       }
       displayKey=nextDisplayKey;metrics.displayGain=displayGain;metrics.radianceReference=profile.reference;metrics.frames++;metrics.composites++;
     }
@@ -1619,7 +2292,7 @@
       continuation?.reset();onNeedsFrame();
     }
     function setSolverActive(value){continuation?.setActive(Boolean(value));}
-    function dispose(){if(disposed)return;disposed=true;clearTimeout(timer);clearTimeout(gpuPollTimer);clearTimeout(diagnosticTimer);if(volumeFence)gl.deleteSync(volumeFence);volumeFence=null;continuation?.destroy();gpuJobs.forEach(deleteJob);gpuJobs.length=0;discardTarget();glowLevels.forEach(level=>{deleteTarget(level.down);deleteTarget(level.up);});glowLevels=[];Object.values(skyTargets).forEach(deleteTarget);skyTargets={};textures.forEach(t=>gl.deleteTexture(t));textures.clear();metrics.registeredTextures=0;resources.reverse().forEach(f=>f());}
+    function dispose(){if(disposed)return;disposed=true;clearTimeout(timer);clearTimeout(gpuPollTimer);clearTimeout(diagnosticTimer);if(volumeFrame)deleteJob(volumeFrame);volumeFrame=null;continuation?.destroy();gpuJobs.forEach(deleteJob);gpuJobs.length=0;discardTarget();glowLevels.forEach(level=>{deleteTarget(level.down);deleteTarget(level.up);});glowLevels=[];Object.values(skyTargets).forEach(deleteTarget);skyTargets={};textures.forEach(t=>gl.deleteTexture(t));textures.clear();metrics.registeredTextures=0;resources.reverse().forEach(f=>f());}
     return {kind:"webgl",physical:true,metrics,count:()=>metrics.raySamples,draw,resetSimulation,setSolverActive,refine(){refinementDue=true;onNeedsFrame();},dispose,
       // Full synchronous test readback intentionally waits for GPU completion;
       // production diagnostics above never issue a blocking typed-array read.

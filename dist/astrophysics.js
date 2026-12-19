@@ -17,20 +17,20 @@
   const scenes=Object.freeze({
     // A residual, externally heated annulus. Its source function does not
     // draw power from a steady inflow (James et al. 2015, section 4).
-    afterglow:{name:"余辉 · 低温薄盘",mass:1e8,mdot:0,spin:.6,charge:0,model:"kerr",band:"visible",flow:"thermal",tilt:4,startRadius:80,diskOuterRadius:20,viewScale:1.6,diskTemperature:4500,diskStructure:true,starScale:.19,displayGain:1.25},
-    quasar:{name:"类星体 · 光学热盘",mass:5e8,mdot:.015,spin:.65,charge:0,model:"kerr",band:"visible",flow:"thermal",tilt:8},
+    afterglow:{name:"余辉 · 低温薄盘",mass:1e8,mdot:0,spin:.6,charge:0,model:"kerr",band:"visible",flow:"thermal",tilt:4,roll:9,startRadius:80,diskOuterRadius:20,viewScale:1.6,diskTemperature:4500,diskStructure:true,starScale:.19,displayGain:1.25},
+    quasar:{name:"类星体 · 光学热盘",mass:5e8,mdot:.015,spin:.65,charge:0,model:"kerr",band:"visible",flow:"thermal",tilt:8,roll:6},
     // A near-critical massive-particle capture, computed locally. This is an
     // illustrative thin disk, not a reconstruction of the Galactic Center.
-    plunge:{name:"史瓦西 · 绕行坠落",mass:4.3e6,mdot:1e-4,spin:0,charge:0,model:"schwarzschild",band:"bolometric",flow:"thermal",tilt:18,observer:"infall",startRadius:80,diskOuterRadius:25,diskStructure:true,viewScale:.25,displayGain:.5,orbit:Object.freeze({energy:1,angularMomentum:3.995})},
-    grmhd3d:{name:"全局三维 GRMHD · 史瓦西",mass:4.3e6,mdot:1e-8,spin:0,charge:0,model:"schwarzschild",band:"radio",flow:"grmhd3d",dataset:"grmhd3d",outerRadius:64,tilt:18,observer:"infall",startRadius:40,observationStart:160,viewScale:.25,electronRatio:10,displayGain:8,orbit:Object.freeze({energy:1,angularMomentum:3.995})},
-    stellar:{name:"恒星级 · X 射线热盘",mass:10,mdot:.12,spin:.8,charge:0,model:"kerr",band:"xray",flow:"thermal",tilt:18},
-    m87:{name:"M87* · 射电热流与喷流",mass:6.5e9,mdot:2e-5,spin:.9375,charge:0,model:"kerr",band:"radio",flow:"grmhd",tilt:73,observer:"static",electronRatio:40,displayGain:8},
-    sgrA:{name:"银河系中心 · 射电热流",mass:4.3e6,mdot:1e-8,spin:.9375,charge:0,model:"kerr",band:"radio",flow:"grmhd",tilt:35,observer:"static",electronRatio:10,displayGain:200},
-    jet:{name:"喷流基部 · 侧面观察",mass:6.5e9,mdot:2e-5,spin:.9375,charge:0,model:"kerr",band:"radio",flow:"grmhd",tilt:25,observer:"static",electronRatio:40},
-    retrograde:{name:"逆行盘 · 反向自旋",mass:5e8,mdot:.015,spin:-.9,charge:0,model:"kerr",band:"visible",flow:"thermal",tilt:18},
-    extreme:{name:"近极端克尔 · 内缘与细环",mass:5e8,mdot:.015,spin:.998,charge:0,model:"kerr",band:"visible",flow:"thermal",tilt:15},
+    plunge:{name:"史瓦西 · 绕行坠落",mass:4.3e6,mdot:1e-4,spin:0,charge:0,model:"schwarzschild",band:"bolometric",flow:"thermal",roll:-9,openingZoom:4.25,tilt:18,observer:"infall",startRadius:80,diskOuterRadius:25,diskStructure:true,viewScale:.25,displayGain:.5,orbit:Object.freeze({energy:1,angularMomentum:3.995})},
+    grmhd3d:{name:"全局三维 GRMHD · 史瓦西",mass:4.3e6,mdot:1e-8,spin:0,charge:0,model:"schwarzschild",band:"radio",flow:"grmhd3d",dataset:"grmhd3d",outerRadius:64,roll:10,openingZoom:5.1,tilt:18,observer:"infall",startRadius:40,observationStart:160,viewScale:.25,electronRatio:10,displayGain:8,orbit:Object.freeze({energy:1,angularMomentum:3.995})},
+    stellar:{name:"恒星级 · X 射线热盘",mass:10,mdot:.12,spin:.8,charge:0,model:"kerr",band:"xray",flow:"thermal",tilt:18,roll:-15},
+    m87:{name:"M87* · 射电热流与喷流",mass:6.5e9,mdot:2e-5,spin:.9375,charge:0,model:"kerr",band:"radio",flow:"grmhd",roll:24,openingZoom:1.68,tilt:73,observer:"static",electronRatio:40,displayGain:8},
+    sgrA:{name:"银河系中心 · 射电热流",mass:4.3e6,mdot:1e-8,spin:.9375,charge:0,model:"kerr",band:"radio",flow:"grmhd",roll:-19,openingZoom:1.59,tilt:35,observer:"static",electronRatio:10,displayGain:200},
+    jet:{name:"喷流基部 · 侧面观察",mass:6.5e9,mdot:2e-5,spin:.9375,charge:0,model:"kerr",band:"radio",flow:"grmhd",roll:19,openingZoom:1.69,tilt:25,observer:"static",electronRatio:40},
+    retrograde:{name:"逆行盘 · 反向自旋",mass:5e8,mdot:.015,spin:-.9,charge:0,model:"kerr",band:"visible",flow:"thermal",tilt:18,roll:-12},
+    extreme:{name:"近极端克尔 · 内缘与细环",mass:5e8,mdot:.015,spin:.998,charge:0,model:"kerr",band:"visible",flow:"thermal",tilt:15,roll:14},
     isolated:{name:"孤立黑洞 · 星空透镜",mass:1e8,mdot:0,spin:0,charge:0,model:"schwarzschild",band:"visible",flow:"vacuum",tilt:18},
-    charged:{name:"带电黑洞 · 理论对照",mass:5e8,mdot:.015,spin:.55,charge:.6,model:"kerr-newman",band:"visible",flow:"thermal",tilt:18},
+    charged:{name:"带电黑洞 · 理论对照",mass:5e8,mdot:.015,spin:.55,charge:.6,model:"kerr-newman",band:"visible",flow:"thermal",tilt:18,roll:-5},
     hotspot:{name:"轨道热点 · 光路时延示例",mass:5e8,mdot:.015,spin:.65,charge:0,model:"kerr",band:"bolometric",flow:"thermal",tilt:18}
   });
   function model(state,{computationalRadius=domain.selectedRadius}={}) {
@@ -227,11 +227,17 @@
     const start=m.initialObserverDistance,travel=R.clamp(Math.log(start/r)/Math.log(start/minimumRadius(m,kind)),0,1);let lo=0,hi=1;
     for(let i=0;i<32;i++){const p=(lo+hi)/2;if(p*p*(3-2*p)<travel)lo=p;else hi=p;}return 1.4*Math.exp(Math.log(12/1.4)*(lo+hi)/2);
   }
+  function zoomProgress(zoom){
+    return R.clamp(Math.log(Math.max(zoom,1.4)/1.4)/Math.log(12/1.4),0,1);
+  }
   function camera(state,m) {
-    const zoom=state.viewZoom??state.zoom,progress=R.clamp(Math.log(Math.max(zoom,1.4)/1.4)/Math.log(12/1.4),0,1),travel=progress*progress*(3-2*progress);
+    const progress=zoomProgress(state.viewZoom??state.zoom),travel=progress*progress*(3-2*progress);
     const minimum=minimumRadius(m,state.observer);
     const start=m.initialObserverDistance,distance=Number.isFinite(state.flightRadius)?R.clamp(state.flightRadius,minimum,start):start*Math.exp(Math.log(minimum/start)*travel);
-    const cameraKey=[m.spin,m.charge,start,m.skyRadius,m.viewScale,m.orbit?.energy,m.orbit?.angularMomentum,state.look,state.tilt,state.observer,distance,progress,state.yaw||0,state.drift||0].join(":");
+    // A hidden direction selector retains the preference for the next orbit,
+    // but cannot change a stationary observer's field of view or grading.
+    const look=m.orbit&&state.observer==="infall"?state.look??"flight":"center";
+    const cameraKey=[m.spin,m.charge,start,m.skyRadius,m.viewScale,m.roll,m.openingZoom,m.orbit?.energy,m.orbit?.angularMomentum,look,state.tilt,state.observer,distance,progress,state.flightLens,state.flightStartRadius,state.yaw||0,state.drift||0].join(":");
     return cached("cameras",cameraKey,()=>{
     let angle=0,properTime=0,coordinateTime=0;
     if(state.observer==="infall"&&distance<start&&m.orbit){
@@ -257,17 +263,39 @@
     const chart=distance>2.8?-1:1;
     const orbit=m.orbit&&state.observer==="infall"?{...m.orbit,phase:angle}:null;
     const yaw=(state.yaw||0)+(state.drift||0)+(orbit?0:angle),view=R.observer(m.spin,m.charge,state.tilt,distance,state.observer,yaw,chart,orbit);
-    // A prescribed camera attitude is separate from the observer's motion.
-    // Turn from inward to prograde as the tangential motion takes over; this
-    // is a viewing convention, not gyroscope/parallel-transport dynamics.
+    // Release the opening crop against the actual lens, not orbital radius.
+    // Orbital aberration narrows the apparent capture cone partway in.
+    // Release more of its crop early and defer the steeper slope until
+    // halfway, when the projected shadow is growing again. Other lenses
+    // retain their original first-third transition.
+    const journey=Number.isFinite(state.flightLens),launch=state.flightStartRadius??start;
+    const lensProgress=journey?zoomProgress(state.flightLens/launch):progress;
+    const release=Math.max((orbit ? .75 : .5)*lensProgress,1.25*lensProgress-.25);
+    // A journey starts with the manual framing at launch. Only the journey
+    // then pulls back to the wide lens, independently of its zoom readout.
+    const fraction=journey?R.clamp((distance/launch-.36)/.64,0,1):1;
+    const opening=look==="outward"?0:fraction*fraction*(3-2*fraction);
+    const crop=(m.openingZoom??1)**(1-release);
+    const frame=framingScale(m,state.observer)*(1+(crop-1)*opening);
     let heading=0;
-    if(orbit&&state.look!=="center")heading=state.look==="outward"?Math.PI:Math.atan2(orbit.angularMomentum/distance,-radialRate(distance,m,state.tilt));
+    if(look==="outward")heading=Math.PI;
+    else if(orbit&&look!=="center")heading=(1-.76*(1-release)*opening)*Math.atan2(orbit.angularMomentum/distance,-radialRate(distance,m,state.tilt));
     const basis=heading===0?view.basis:[
       R.add(R.scale(view.basis[0],Math.cos(heading)),view.basis[2],-Math.sin(heading)),
       view.basis[1],
       R.add(R.scale(view.basis[2],Math.cos(heading)),view.basis[0],Math.sin(heading))
     ];
-    return {...view,basis,progress,orbit:angle,properTime,coordinateTime,initialObserverDistance:start,skyRadius:m.skyRadius,framingScale:framingScale(m,state.observer),stage:distance<m.horizon?"inside":progress>.55?"approach":progress>0?"orbit":"observe",fade:0};
+    // Roll the screen axes together so the disk, sky and polarisation screen
+    // stay registered. Elevation still measures the observer's actual latitude.
+    if(m.roll){
+      // The residual disk has a fixed roll. Other opening shots level out
+      // before the inner trajectory, once the distant portrait has faded.
+      const weight=m.diskTemperature?1:R.clamp((distance-8)/9,0,1);
+      const roll=m.roll*Math.PI/180*weight*weight*(3-2*weight),right=basis[0],up=basis[1];
+      basis[0]=R.add(R.scale(right,Math.cos(roll)),up,-Math.sin(roll));
+      basis[1]=R.add(R.scale(up,Math.cos(roll)),right,Math.sin(roll));
+    }
+    return {...view,basis,look,progress,orbit:angle,properTime,coordinateTime,initialObserverDistance:start,skyRadius:m.skyRadius,framingScale:frame,stage:distance<m.horizon?"inside":progress>.55?"approach":progress>0?"orbit":"observe",fade:0};
     },256);
   }
   function orbitalWorldline(radius,m){
@@ -298,5 +326,14 @@
   }
   function observationStart(state,m){const fallback=m.observationStart??350;return m.flow==="grmhd3d"?(state.nativeObservationStart??fallback):fallback;}
   function observationTime(state,m,view=camera(state,m)){return observationStart(state,m)+state.time*8+view.coordinateTime;}
-  globalThis.BlackHoleAstrophysics=Object.freeze({constants:C,domain,cacheStats,scenes,model,radialCoordinate,profileAt,fluxFactors,pressureState,entropy,diskProfile,planckLambda,planckNu,visible,spectrum,spectralTable,minimumRadius,framingScale,radialRate,advanceFall,zoomForRadius,camera,observationStart,observationTime});
+  // Keep the requested budget across presets. A native volume ray is much
+  // costlier, so each existing tier has separate moving and paused limits.
+  const samplingTiers=Object.freeze([
+    {name:"流畅",max:64000,density:16000,volumeActive:16000,volumePaused:32000},
+    {name:"均衡",max:160000,density:128000,volumeActive:18000,volumePaused:44000},
+    {name:"精细",max:288000,density:256000,volumeActive:21000,volumePaused:54000},
+    {name:"极致",max:384000,density:384000,volumeActive:24000,volumePaused:64000}
+  ]);
+  function samplingTier(density){return samplingTiers.find(tier=>density<=tier.max);}
+  globalThis.BlackHoleAstrophysics=Object.freeze({constants:C,domain,cacheStats,scenes,samplingTiers,samplingTier,model,radialCoordinate,profileAt,fluxFactors,pressureState,entropy,diskProfile,planckLambda,planckNu,visible,spectrum,spectralTable,minimumRadius,framingScale,radialRate,advanceFall,zoomForRadius,camera,observationStart,observationTime});
 })();

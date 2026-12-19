@@ -7,15 +7,20 @@
     <meta name="robots" content="noindex" />
     <meta name="description" content="Interstellar 黑洞观测站的静态作品预览：相对论辐射成像、吸积盘与引力透镜。" />
     <title>Interstellar · 黑洞观测站 · 作品预览</title>
-    <link rel="icon" type="image/jpeg" href="../screenshot.jpeg" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2308090d'/%3E%3Cg fill='none' stroke='%23accaff' stroke-width='1.6' transform='rotate(-16 16 16)'%3E%3Ccircle cx='16' cy='16' r='8'/%3E%3Cellipse cx='16' cy='16' rx='14' ry='4'/%3E%3C/g%3E%3C/svg%3E" />
     <link rel="stylesheet" href="../styles.css?v=f6a59c5676f4" />
-    <link rel="stylesheet" href="../preview.css?v=e9521feb8f2c" />
+    <link rel="stylesheet" href="../preview.css?v=fbf4fc8ae459" />
   </head>
   <body>
     <!-- Reuse the public project capture instead of starting the GPU renderer,
          GRMHD downloads or solver. Text remains useful if the image cannot load. -->
     <main class="preview" aria-labelledby="preview-title">
-      <img class="preview-image" src="../screenshot.jpeg" width="1152" height="720" alt="银河映衬下的余辉薄盘，金色亮带横穿黑洞阴影，上下两道弧光在左侧汇聚。" fetchpriority="high" />
+      <!-- Cover scales by height on narrow screens. Include the cropped
+           star field when choosing the image size for the device's DPR. -->
+      <img class="preview-image" src="../screenshot.jpeg"
+           srcset="./afterglow-1152.jpeg 1152w, ../screenshot.jpeg 2304w"
+           sizes="(orientation: portrait) 180vw, (min-aspect-ratio: 2/1) 195svh, max(100vw, 160svh)"
+           width="2304" height="1440" alt="星空中，铜金色吸积盘斜穿黑洞阴影，向上弯成明亮的拱弧，下方透出一道较暗的回光。" fetchpriority="high" />
       <header class="preview-caption">
         <div>
           <h1 id="preview-title">Interstellar</h1>
@@ -23,8 +28,8 @@
         </div>
         <div class="preview-description">
           <p>沿光的轨迹，观察黑洞。</p>
-          <p class="preview-detail">相对论辐射成像 · 吸积盘 · 引力透镜</p>
-          <p class="preview-note">余辉 · 低温薄盘 · 可见光 · 仰角 4° · 静态预览</p>
+          <p class="preview-detail">相对论辐射成像<span>吸积盘 · 引力透镜</span></p>
+          <p class="preview-note">余辉 · 低温薄盘<span>可见光 · 仰角 4°</span><span>静态预览</span></p>
         </div>
       </header>
     </main>

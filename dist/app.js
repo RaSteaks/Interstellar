@@ -15,7 +15,7 @@
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   // First load and selecting the same scene use one camera and source model.
   const defaults={display:"intensity",galaxy:true,observer:"infall",look:"flight",exposure:1,speed:1,density:128000,zoom:1,yaw:0};
-  const state={...defaults,...presetSettings("afterglow"),paused:reducedMotion.matches,viewZoom:defaults.zoom,reducedMotion:reducedMotion.matches,drift:0,flightRadius:null,flightLens:null,waitingForData:false,nativeObservationStart:null};
+  const state={...defaults,...presetSettings("afterglow"),paused:reducedMotion.matches,viewZoom:defaults.zoom,reducedMotion:reducedMotion.matches,drift:0,flightRadius:null,flightLens:null,flightStartRadius:null,waitingForData:false,nativeObservationStart:null};
   const fields=Object.fromEntries(["spin","charge","tilt","speed","density","zoom","exposure"].map(key=>[key,document.getElementById(key)]));
   // Exact-entry number fields sit beside their sliders. Density keeps a named
   // tier readout instead, because its useful choices are coarse.
@@ -47,18 +47,10 @@
   // gestures. Display exposure never changes the physical sampling target.
   const rangePointers=new Set();
 
-  // Fixed seeds keep density changes stable. Heights belong to the Canvas
-  // fallback; the GPU particles share the ray tracer's zero-thickness disk.
+  const CANVAS_PARTICLES=5000;
+  // Fixed seeds keep the Canvas trails stable when the particle count changes.
   function randomGenerator(seed) {
     return () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-  }
-  const random = randomGenerator(81732);
-  const particles = new Float32Array(60000 * 4);
-  for (let i = 0; i < particles.length; i += 4) {
-    particles[i] = Math.pow(random(), 1.65);
-    particles[i + 1] = random() * Math.PI * 2;
-    particles[i + 2] = Math.max(-2.8, Math.min(2.8, Math.sqrt(-2 * Math.log(Math.max(random(), 1e-6))) * Math.cos(random() * Math.PI * 2)));
-    particles[i + 3] = random();
   }
 
   // Only the particle fallback needs a CPU sky. It shares the galactic
@@ -125,7 +117,7 @@
             const lon=Math.atan2(x*v[0]+y*v[1]+z*v[2],x*u[0]+y*u[1])*64/Math.PI;
             const core=Math.max(0,(-.35*x+.92*y+.15*z)*norm)**12;
             const clouds=.55*noise(lon,lat*32+13)+.3*noise(lon*4,lat*90)+.15*noise(lon*16,lat*280);
-            const light=Math.exp(-lat*lat*92)*(.22+3*clouds*clouds)*transmission(lon,lat);
+            const light=.32*Math.exp(-lat*lat*92)*(.22+3*clouds*clouds)*transmission(lon,lat);
             pixels[k]=8+light*(14+30*core);pixels[k+1]=9+light*(20+14*core);
             pixels[k+2]=13+light*(34-6*core);pixels[k+3]=255;
           }
@@ -157,45 +149,181 @@
   // A WebGL canvas cannot change context type; preserve its accessible name on the replacement.
   function createCanvasRenderer() {
     const replacement=canvas.cloneNode(false);replacement.setAttribute("aria-label","兼容黑洞粒子投影，不含引力透镜或视界内计算；拖动调视角、滚轮缩放、空格暂停。");canvas.replaceWith(replacement);
-    const context=replacement.getContext("2d");if(!context)throw new Error("Canvas unavailable");
-    const drawSky=createCanvasSky(context);
+    const output=replacement.getContext("2d",{alpha:false});if(!output)throw new Error("Canvas unavailable");
+    const backdrop=document.createElement("canvas"),background=backdrop.getContext("2d",{alpha:false});
+    const rim=document.createElement("canvas"),rimContext=rim.getContext("2d");
+    const drawSky=createCanvasSky(background),roll=-astrophysics.scenes.afterglow.roll*Math.PI/180;
+    let backdropKey="",backdropYaw=0;
+    const trails=document.createElement("canvas"),raster=trails.getContext("2d");
+    // Screen blending multiplies the unlit fraction. Accumulate its negative
+    // logarithm, then convert it back to 8-bit light once per pixel.
+    const response=Uint8ClampedArray.from({length:4096},(_,i)=>255*(1-Math.exp(-i/512)));
+    let image,energy,heat;
+    const from=[0,0],mid=[0,0],to=[0,0];
+    // Only the fallback uses particle seeds. Keep stable views for each
+    // orbit so playback doesn't allocate thousands of subarrays per frame.
+    const random=randomGenerator(81732),seeds=new Float32Array(CANVAS_PARTICLES*4);
+    const particles=Array.from({length:CANVAS_PARTICLES},(_,i)=>{
+      const seed=seeds.subarray(i*4,i*4+4);
+      seed[0]=Math.pow(random(),1.65);
+      seed[1]=random()*Math.PI*2;
+      seed[2]=Math.max(-2.8,Math.min(2.8,Math.sqrt(-2*Math.log(Math.max(random(),1e-6)))*Math.cos(random()*Math.PI*2)));
+      seed[3]=random();
+      return seed;
+    });
+    function paintRim(context,x,y,radius,side,lift){
+      context.save();
+      context.translate(x,y);
+      context.rotate(roll);
+      context.scale(radius,radius);
+      // Keep the gold rim at least one output pixel wide. The Canvas
+      // projection is illustrative and does not solve for the critical curve.
+      const halo=context.createRadialGradient(0,0,.8,0,0,1.31);
+      halo.addColorStop(0,"#020204");halo.addColorStop(.32,"#201612");
+      halo.addColorStop(.39,"#81532c");halo.addColorStop(.49,"#2c1914");
+      halo.addColorStop(1,"#140c0700");
+      context.fillStyle=halo;context.fillRect(-1.31,-1.31,2.62,2.62);
+      const gold=context.createLinearGradient(0,-1,0,1);
+      gold.addColorStop(0,`rgba(255,230,182,${.7+.3*side})`);
+      gold.addColorStop(1,`rgba(255,225,175,${.7-.3*side})`);
+      context.lineWidth=Math.max(.01,1/radius);
+      context.strokeStyle=gold;context.beginPath();context.arc(0,0,1,0,Math.PI*2);context.stroke();
+      // A faint returning arc behind the foreground. Both halves come into
+      // view edge-on, and recede together as the observer moves overhead.
+      const echo=context.createLinearGradient(0,-1.2,0,1.2);
+      echo.addColorStop(0,`rgba(255,210,146,${1-Math.max(0,side)})`);
+      echo.addColorStop(.5,`rgba(226,158,96,${.45*(1-Math.abs(side))})`);
+      echo.addColorStop(1,`rgba(255,198,135,${1+Math.min(0,side)})`);
+      context.strokeStyle=echo;context.globalCompositeOperation="lighter";
+      context.lineWidth=.014;
+      for(let i=0;i<68;i++){
+        const offset=i/68,r=1.125+.39*offset;
+        const opacity=lift*(1-offset)**3*(.16+.56*particles[i][0]);
+        if(opacity<.008)continue;
+        context.globalAlpha=opacity;
+        context.beginPath();context.arc(0,0,r,0,2*Math.PI);context.stroke();
+      }
+      context.restore();
+    }
+
+    // Same quadratic through the start, midpoint and end of each projected
+    // orbit. Sample by RMS projected speed and distribute each sample over
+    // four texels; subpixel motion then changes brightness continuously.
+    function addTrail(width,alpha,hot){
+      const dx=to[0]-from[0],dy=to[1]-from[1];
+      const bx=4*(mid[0]-from[0])-2*dx,by=4*(mid[1]-from[1])-2*dy;
+      // At close range most orbits are off screen. The quadratic stays
+      // inside the hull of its endpoints and control point, even when
+      // both endpoints miss a corner the curve passes through.
+      const stride=image.width,rows=image.height;
+      const controlX=from[0]+.5*(dx+bx),controlY=from[1]+.5*(dy+by);
+      if(Math.max(from[0],controlX,to[0])<0||Math.min(from[0],controlX,to[0])>=stride-1||
+         Math.max(from[1],controlY,to[1])<0||Math.min(from[1],controlY,to[1])>=rows-1)return;
+      const extent=Math.sqrt(dx*dx+dy*dy+(bx*bx+by*by)/3);
+      const steps=Math.max(1,Math.ceil(extent*1.3));
+      const weight=-Math.log1p(-alpha)*512*width/steps;
+      for(let j=0;j<steps;j++){
+        const t=(j+.5)/steps,u=t*(1-t);
+        const x=from[0]+t*dx+u*bx,y=from[1]+t*dy+u*by;
+        if(x<0||y<0||x>=stride-1||y>=rows-1)continue;
+        const ix=Math.floor(x),iy=Math.floor(y),k=iy*stride+ix,fx=x-ix,fy=y-iy;
+        const amount=weight*Math.sqrt((dx+(1-2*t)*bx)**2+(dy+(1-2*t)*by)**2);
+        const left=amount*(1-fx),right=amount*fx;
+        const a=left*(1-fy),b=right*(1-fy),c=left*fy,d=right*fy;
+        energy[k]+=a;energy[k+1]+=b;energy[k+stride]+=c;energy[k+stride+1]+=d;
+        heat[k]+=a*hot;heat[k+1]+=b*hot;heat[k+stride]+=c*hot;heat[k+stride+1]+=d*hot;
+      }
+    }
+
     let profile=null;
     return {
-      kind:"canvas",canvas:replacement,count:()=>Math.min(state.density,5000),
+      kind:"canvas",canvas:replacement,count:()=>Math.min(state.density,CANVAS_PARTICLES),
       draw() {
-        const {width:w,height:h,scale,dpr}=size,model=physics.model(state);
-        const cx=w*.5,cy=h*.5,shadowX=cx+model.offset*scale;
+        const {width:w,height:h,scale}=size,model=physics.model(state);
+        if(!w||!h)return;
+        const radius=model.shadow*scale*1.37;
         if(!profile||profile.spin!==model.spin)profile={...physics.emissionProfile(model.spin,model.outer),plunge:physics.plungeProfile(model.spin)};
         const flight=navigation.view(state.viewZoom,state.reducedMotion),viewYaw=state.yaw+flight.orbit+state.drift;
         const tilt=state.tilt*Math.PI/180,inclination=Math.sin(tilt);
-        if(state.galaxy)drawSky(viewYaw,tilt,flight.distance*scale);
-        else {context.fillStyle="#08090d";context.fillRect(0,0,w,h);}
-        const rgb="239,174,103";
-        const halo=context.createRadialGradient(shadowX,cy,model.shadow*scale*.98,shadowX,cy,model.shadow*scale*1.25);
-        halo.addColorStop(0,`rgba(${rgb},0)`);halo.addColorStop(.08,`rgba(${rgb},.4)`);halo.addColorStop(1,`rgba(${rgb},0)`);
-        context.fillStyle=halo;context.fillRect(0,0,w,h);
-        context.fillStyle="#030405";context.beginPath();context.ellipse(shadowX,cy,model.shadow*scale*(1-.045*model.spin),model.shadow*scale,0,0,Math.PI*2);context.fill();
-        context.globalCompositeOperation="lighter";
-        for(let i=0;i<this.count();i++) {
-          const n=i*4,orbit=physics.particleOrbit(particles.subarray(n,n+4),i,state.time,profile,profile.plunge),r=orbit.r,a=orbit.phi-viewYaw;
-          // Share the actual inward trajectories with WebGL. Only projection and
-          // lensing remain approximate in Canvas; the plunge never uses circular motion.
-          const height=orbit.plunging?model.isco*.024*(model.isco/r)**(-11/7)*(Math.abs(physics.flowVelocity(r,model.spin,profile.constants).ur)/physics.flow.radialSpeed)**(-1/7):r*.024;
-          const radial=Math.sqrt(r*r+model.spin*model.spin);
-          const x=Math.cos(a)*radial,y=Math.sin(a)*radial,z=particles[n+2]*height;
-          const perspective=100/(100+y*Math.cos(tilt)-z*inclination);
-          const px=x*perspective;
-          let py=(y*inclination+z*Math.cos(tilt))*perspective;
-          py+=model.shadow*.62*Math.max(0,y/r)*Math.exp(-Math.pow(Math.abs(px)/(model.shadow*1.7),3))*(1-inclination);
-          const hidden=Math.hypot((px-model.offset)/(1-.045*model.spin),py)<model.shadow;
-          if(hidden && (y>0 || inclination>.84))continue;
-          const thermal=Math.pow(physics.sampleProfile(profile,r),.25);
-          const shift=Math.min(4,physics.compatibilityShift(r,a,tilt,model.spin,profile.constants));
-          const alpha=Math.min(.85,(.30+particles[n+3]*.55)*Math.pow(thermal,.8)*Math.pow(shift,4));
-          context.fillStyle=`rgba(255,${95+Math.min(1,thermal*shift)*130},${25+Math.min(1,thermal*shift)*105},${alpha})`;
-          context.beginPath();context.arc(cx+px*scale,cy-py*scale,dpr*(.55+particles[n+3]*.55),0,Math.PI*2);context.fill();
+        const lift=Math.cos(tilt)**3,side=Math.tanh(18*inclination),count=this.count();
+        const cx=w*.5+model.offset*scale,cy=h*.5;
+        const focal=flight.distance*scale,key=[w,h,size.dpr,model.spin,tilt,radius,state.galaxy,state.interacting].join(":");
+        if(key!==backdropKey||state.galaxy&&Math.abs(backdropYaw-viewYaw)*focal>.5){
+          if(backdrop.width!==w)backdrop.width=w;
+          if(backdrop.height!==h)backdrop.height=h;
+          if(state.galaxy)drawSky(viewYaw,tilt,focal);
+          else {background.fillStyle="#08090d";background.fillRect(0,0,w,h);}
+          // A turn moves the stars but leaves the rim and its returning
+          // arcs fixed. Cache their native pixels on integer boundaries
+          // up to 4 MiB. At high zoom paint directly into the viewport.
+          const half=Math.ceil(1.53*radius)+1;
+          if(half>512)paintRim(background,cx,cy,radius,side,lift);
+          else{
+            const x=Math.floor(cx)-half,y=Math.floor(cy)-half;
+            if(key!==backdropKey){
+              if(rim.width!==2*half||rim.height!==2*half)rim.width=rim.height=2*half;
+              else rimContext.clearRect(0,0,rim.width,rim.height);
+              paintRim(rimContext,cx-x,cy-y,radius,side,lift);
+            }
+            background.drawImage(rim,x,y);
+          }
+          backdropKey=key;backdropYaw=viewYaw;
         }
-        context.globalCompositeOperation="source-over";
+        output.drawImage(backdrop,0,0);
+
+        // One texel spans the narrowest stroke (.009 radii). At high
+        // zoom keep at least one sample per two CSS pixels within the
+        // memory budget. Pad each edge for bilinear interpolation.
+        const fit=Math.min(1,Math.sqrt(700000/(w*h)));
+        const ratio=Math.min(fit,Math.max(112/radius,.5/size.dpr));
+        const width=Math.ceil(w*fit)+2,height=Math.ceil(h*fit)+2;
+        if(!image||width!==trails.width||height!==trails.height){
+          trails.width=width;trails.height=height;image=raster.createImageData(width,height);
+          energy=new Float32Array(width*height);heat=new Float32Array(width*height);
+        }else{energy.fill(0);heat.fill(0);}
+        const x0=cx*ratio+.5,y0=cy*ratio+.5;
+        const co=Math.cos(roll)*radius*ratio,si=Math.sin(roll)*radius*ratio;
+        function project(point,angle,span,z){
+          const x=Math.cos(angle)*span,y=Math.sin(angle);
+          const arch=lift*(.95+.145*span)*Math.exp(-((x/(1.28+.16*span))**2));
+          const v=-(inclination*span*y+Math.sign(side)*arch*Math.max(0,y)+z);
+          point[0]=x0+x*co-v*si;
+          point[1]=y0+x*si+v*co;
+        }
+        for(let i=0;i<count;i++) {
+          const seed=particles[i],orbit=physics.particleOrbit(seed,i,state.time,profile,profile.plunge),r=orbit.r,a=orbit.phi-viewYaw;
+          const distance=Math.max(0,(r-model.isco)/(model.outer-model.isco));
+          const span=orbit.plunging?1.08+.26*r/model.isco:1.34+5.4*distance,z=.012*seed[2]*span;
+          const thermal=Math.pow(physics.sampleProfile(profile,r),.25);
+          const shift=physics.compatibilityShift(r,a,tilt,model.spin,profile.constants);
+          const hot=Math.min(1,thermal*shift);
+          // Fade out the rear trails as the disk passes edge-on. This keeps
+          // them from sweeping across the shadow when the bright arc flips.
+          const visibility=Math.sin(a)>0?Math.abs(side):1;
+          const flux=(.12+.17*inclination**2)*thermal*(.3+shift**1.4)*(1-distance)**1.35;
+          const alpha=Math.min(.45,flux)*visibility*(orbit.plunging?.12:1);
+          if(alpha<.002)continue;
+          const length=(.22+.36*seed[3])/Math.sqrt(span);
+          project(from,a-length,span,z);project(mid,a,span,z);project(to,a+length,span,z);
+          const stroke=Math.max((.009+.021*seed[3])*radius,1)*ratio;
+          addTrail(stroke,alpha,hot);
+        }
+        // Red is always the brightest channel in this copper palette.
+        // Use it as opacity and unpremultiply the other channels. This
+        // preserves the light on black and lets bright trails obscure
+        // stars without a full-resolution screen blend on every frame.
+        const cols=Math.ceil(w*ratio)+2,rows=Math.ceil(h*ratio)+2,pixels=image.data;
+        for(let y=0;y<rows;y++)for(let i=y*width,end=i+cols;i<end;i++){
+          const k=4*i,e=energy[i],alpha=response[Math.min(4095,Math.floor(e))];
+          pixels[k+3]=alpha;
+          if(!alpha)continue;
+          const t=heat[i],gain=255/alpha;
+          pixels[k]=255;
+          pixels[k+1]=gain*response[Math.min(4095,Math.floor((67*e+118*t)/255))];
+          pixels[k+2]=gain*response[Math.min(4095,Math.floor((27*e+103*t)/255))];
+        }
+        raster.putImageData(image,0,0,0,0,cols,rows);
+        output.drawImage(trails,1,1,w*ratio,h*ratio,0,0,w,h);
         // The compatibility projection does not fabricate a black crossing.
       }
     };
@@ -206,9 +334,9 @@
     // Preserve native 2x Retina detail instead of asking the browser to enlarge a 1.5x canvas.
     const bounds=scene.getBoundingClientRect(),dpr=Math.min(window.devicePixelRatio||1,2);
     size={width:Math.round(bounds.width*dpr),height:Math.round(bounds.height*dpr),dpr,scale:Math.min(bounds.width,bounds.height)*dpr*.028*state.viewZoom};
-    // Assigning even the same canvas dimensions clears its drawing buffer.
-    // Duplicate resize/fullscreen notifications must preserve the cached image.
-    const surface=activeCanvas();if(surface.width!==size.width)surface.width=size.width;if(surface.height!==size.height)surface.height=size.height;requestRender();
+    // Changing the drawing buffer clears it. Keep the last image on screen
+    // until the frame that can actually present the new dimensions.
+    requestRender();
     syncAccordion();syncPanelLayout();
   }
   function syncAccordion() {
@@ -248,12 +376,11 @@
     let terminalMessage="持续求解已停止，已暂停在最后有效画面。";
     if(continuationStatus==="unavailable")terminalMessage="持续求解不可用，已暂停在有限片段末时刻。";
     else if(continuationStatus==="finite-3d")terminalMessage="已到三维计算历史末时刻；请继续运行独立求解器并更新快照。";
-    let flight=renderer.physical?astrophysics.camera(state,astrophysics.model(state)):navigation.view(state.viewZoom,state.reducedMotion);
     if(!state.paused&&!document.hidden&&ready){
       if(state.falling){
         const previousZoom=state.zoom;
-        const m=astrophysics.model(state),candidateRadius=astrophysics.advanceFall(state.flightRadius,m,state.tilt,elapsed*state.speed*8),candidateCamera=astrophysics.camera({...state,flightRadius:candidateRadius},m),candidateTime=astrophysics.observationTime(state,m,candidateCamera);
-        if(movie&&candidateTime>availableTime+1e-6){
+        const m=observationModel,candidateRadius=astrophysics.advanceFall(state.flightRadius,m,state.tilt,elapsed*state.speed*8);
+        if(movie&&astrophysics.observationTime({...state,flightRadius:candidateRadius},m)>availableTime+1e-6){
           const budget=Math.max(0,availableTime-astrophysics.observationStart(state,m)-state.time*8);let lo=astrophysics.minimumRadius(m,"infall"),hi=m.initialObserverDistance;
           for(let i=0;i<28;i++){const radius=(lo+hi)/2,camera=astrophysics.camera({...state,flightRadius:radius},m);if(camera.coordinateTime>budget)lo=radius;else hi=radius;}
           state.flightRadius=(lo+hi)/2;state.zoom=state.viewZoom=astrophysics.zoomForRadius(state.flightRadius,m);state.waitingForData=!terminalFallback;
@@ -265,11 +392,14 @@
           if(state.flightRadius<=astrophysics.minimumRadius(m,"infall")+1e-9){state.falling=false;state.paused=true;updateUI("旅程已跨越外视界；暂停在当前观察位置，Esc 返回。");}
         }
         if(state.falling&&state.zoom!==previousZoom)updateZoomControls();
-      } else {
-        const m=astrophysics.model(state),nextTime=state.time+elapsed*state.speed,candidateTime=astrophysics.observationTime({...state,time:nextTime},m,flight);
-        if(movie&&candidateTime>availableTime+1e-6){state.time=Math.max(state.time,(availableTime-astrophysics.observationStart(state,m)-flight.coordinateTime)/8);state.waitingForData=!terminalFallback;if(terminalFallback){state.falling=false;state.paused=true;updateUI(terminalMessage);}}
+      } else if(movie){
+        // Only recorded scenes have a history boundary to check before
+        // advancing the clock. Use the current lens until easing runs below.
+        const m=observationModel,flight=astrophysics.camera(state,m);
+        const nextTime=state.time+elapsed*state.speed,candidateTime=astrophysics.observationTime({...state,time:nextTime},m,flight);
+        if(candidateTime>availableTime+1e-6){state.time=Math.max(state.time,(availableTime-astrophysics.observationStart(state,m)-flight.coordinateTime)/8);state.waitingForData=!terminalFallback;if(terminalFallback){state.falling=false;state.paused=true;updateUI(terminalMessage);}}
         else {state.time=nextTime;state.waitingForData=false;}
-      }
+      } else state.time+=elapsed*state.speed;
     }
     const movingBefore=state.viewZoom!==state.zoom;
     state.viewZoom=navigation.smoothZoom(state.viewZoom,state.zoom,elapsed,state.reducedMotion);
@@ -279,7 +409,7 @@
     // Finishing a drag, journey or eased zoom must refine even if the final
     // camera values are unchanged from the last coarse frame.
     if((movingBefore&&!moving)||(wasInteracting&&!state.interacting))renderer.refine?.();
-    flight=renderer.physical?astrophysics.camera(state,astrophysics.model(state)):navigation.view(state.viewZoom,state.reducedMotion);
+    const flight=renderer.physical?astrophysics.camera(state,observationModel):navigation.view(state.viewZoom,state.reducedMotion);
     // Idle drift runs only for the full-view framing: the zoom journey owns the orbit
     // beyond 1.4x, the open panel keeps the stage, and a recent interaction holds it off.
     // Reduced motion freezes the camera immediately, even when disk playback is enabled.
@@ -290,7 +420,17 @@
       driftAngle=advanced.angle;driftRate=advanced.rate;state.drift=driftAngle;
     }
     lastTime=now;
-    try {renderer.draw(elapsed);}
+    try {
+      const surface=activeCanvas();
+      // A pending volume fence requests another frame when it completes.
+      // Coalesce resizes during that wait, including a return to the old size.
+      const resizing=surface.width!==size.width||surface.height!==size.height;
+      if(!resizing||!renderer.metrics?.volumeGpuBusy){
+        if(surface.width!==size.width)surface.width=size.width;
+        if(surface.height!==size.height)surface.height=size.height;
+        renderer.draw(elapsed);
+      }
+    }
     catch(error){
       // WebGL can lose the context during an allocation, before dispatching
       // webglcontextlost. The recovery handler owns that frame and its retry.
@@ -316,7 +456,7 @@
     if((moving||!state.paused)&&!document.hidden&&!contextLost&&!frame)frame=requestAnimationFrame(animate);
   }
   function observationMessage(model,flight) {
-    if(model.diskTemperature&&renderer.metrics?.turbulenceStatus==="error")return "湍流数据未能加载，当前显示平滑薄盘。刷新可重试。";
+    if(model.diskTemperature&&renderer.metrics?.turbulenceStatus==="error")return "湍流数据未能加载，已改用平滑薄盘模型。刷新可重试。";
     if(model.recorded){
       const metrics=renderer.metrics,dataLabel=model.flow==="grmhd3d"?"三维 GRMHD":"热流";
       if(metrics.dataStatus==="error")return metrics.dataError||`${dataLabel}历史未能载入 · 展开控制选择热盘或刷新重试`;
@@ -346,7 +486,7 @@
     catch {status.textContent="此浏览器无法显示粒子画面，请使用支持图形加速的浏览器重试。";shell.open=true;return;}
   }
   if(renderer.kind==="canvas") {
-    defaults.density=5000;state.density=5000;fields.density.min="1000";fields.density.max="5000";fields.density.step="500";
+    defaults.density=CANVAS_PARTICLES;state.density=CANVAS_PARTICLES;fields.density.min="1000";fields.density.max=String(CANVAS_PARTICLES);fields.density.step="500";
     Object.values(choices).forEach(element=>element.disabled=true);fields.charge.disabled=true;fields.exposure.disabled=true;
     // The particle projection cannot model a lensed residual disc.
     defaults.observer="static";Object.assign(state,presetSettings("quasar"));document.querySelector('label[for="density"]').textContent="粒子数量";
@@ -370,11 +510,23 @@
     const preset=astrophysics.scenes[state.scene];
     return {spin:preset.spin,charge:preset.charge,tilt:preset.tilt,zoom:defaults.zoom,exposure:defaults.exposure,speed:defaults.speed,density:defaults.density}[key];
   }
-  // Named tiers make the sampling budget readable; the exact ray count stays beside them.
-  function densityLabel(value) {
-    if(!renderer.physical)return value.toLocaleString("zh-CN");
-    const tier=value<=64000?"流畅":value<=160000?"均衡":value<=288000?"精细":"极致";
-    return `${tier} · ${value.toLocaleString("zh-CN")}`;
+  // Only the volume slider uses tier indices. The public density limits
+  // and the user's exact budget remain independent of this presentation.
+  const densityRange={min:fields.density.min,max:fields.density.max,step:fields.density.step};
+  const volumeRange={min:"0",max:String(astrophysics.samplingTiers.length-1),step:"1"};
+  function updateDensityControl(volume) {
+    const slider=fields.density,range=volume?volumeRange:densityRange;
+    if(slider.step!==range.step)Object.assign(slider,range);
+    const tier=astrophysics.samplingTier(state.density);
+    const position=volume?astrophysics.samplingTiers.indexOf(tier):state.density;
+    let label=state.density.toLocaleString("zh-CN");
+    if(volume)label=`${tier.name} · ${tier.volumeActive.toLocaleString("zh-CN")} / ${tier.volumePaused.toLocaleString("zh-CN")}`;
+    else if(renderer.physical)label=`${tier.name} · ${label}`;
+    syncRange(slider,position,label);
+    document.getElementById("density-value").textContent=label;
+    document.getElementById("density-help").textContent=volume
+      ?"两项分别为播放或交互时、暂停精绘时的单次光线上限。实际数量随 GPU 负载和画面尺寸调整，边缘补采样另计。"
+      :"档位越高，画面越细，也越耗 GPU。读数显示主网格光线数，边缘补采样另计。";
   }
   function formatEntry(key,value) {
     const fixed=value.toFixed(entryDigits[key]);
@@ -407,19 +559,25 @@
     const summary=`${state.falling?"旅程中":state.observer==="static"?"静止观察":"自由落体"} · ${state.tilt}° · ${state.zoom.toFixed(1)}×`;
     if(cameraMeta.textContent!==summary)cameraMeta.textContent=summary;
   }
+  // Updating textContent replaces its text node, even on a hidden panel.
+  // Most values stay put across many animation frames.
+  function setReadout(id,text) {
+    const element=document.getElementById(id);
+    if(element.textContent!==text)element.textContent=text;
+  }
   function updateTimingReadout() {
     const metrics=renderer.metrics,source=metrics?.timingSource;
     const label={"gpu-query":"GPU 查询","gpu-query-pending":"等待 GPU 查询","cpu-submission":"CPU 提交耗时（GPU 计时不可用）","cpu-submission-disjoint":"CPU 提交耗时（GPU 查询失效）",mixed:"混合（GPU 查询与 CPU 提交）"}[source]||"等待首帧计时";
     // Throttled diagnostics retain their original version; stale counts must
     // not look like a completed health check for the current observation.
     const diagnostic=metrics?.diagnosticCurrent===false?" · 诊断待更新":"";
-    document.querySelector("#timing-source").textContent=renderer.physical?`计时来源：${label}${diagnostic}`:"计时来源：Canvas 投影";
+    setReadout("timing-source",renderer.physical?`计时来源：${label}${diagnostic}`:"计时来源：Canvas 投影");
   }
   function updateSampleReadout() {
     const metrics=renderer.metrics,progress=renderer.physical&&metrics?.progressiveTarget>1?` · ${metrics.progressiveSamples}/${metrics.progressiveTarget} 次细化`:"";
     // Count stays the actual per-pass ray pixels. Separate progress reports the
     // finite display sampling work without inflating the configured ray budget.
-    document.querySelector("#particle-count").textContent=`${renderer.count().toLocaleString("zh-CN")} ${renderer.physical?"光线":"PT"}${progress}`;
+    setReadout("particle-count",`${renderer.count().toLocaleString("zh-CN")} ${renderer.physical?"光线":"PT"}${progress}`);
   }
   function updateSolverReadout(recorded,metrics={}) {
     // This is a local simulation projected onto the optical disk, independent
@@ -428,25 +586,25 @@
       const label={ready:"三维磁流体湍流",error:"平滑薄盘"}[metrics.turbulenceStatus]||"正在载入湍流";
       if(modelMeta.textContent!==label)modelMeta.textContent=label;
     }else if(modelMeta.textContent!=="当前场景说明")modelMeta.textContent="当前场景说明";
-    // The solver disclosure exists only for data-driven scenes; its summary carries the live status.
-    const readout=document.querySelector("#solver-readout");readout.hidden=!recorded;document.querySelector("#solver-group").hidden=!recorded;if(!recorded)return;
+    if(!recorded)return;
     const stateLabel={loading:"初始化",ready:"持续求解",computing:"计算中",backpressure:"等待缓存消费",paused:"求解暂停",unavailable:"有限片段回退",failed:"求解失败","finite-3d":"全局三维 GRMHD 历史"}[metrics.continuationStatus]||"持续求解准备中";
     const solverState=metrics.dataStatus==="error"?"历史未能载入":stateLabel;
-    document.querySelector("#solver-status").textContent=solverState;
-    const solverMeta=document.querySelector("#solver-meta");if(solverMeta.textContent!==solverState)solverMeta.textContent=solverState;
+    setReadout("solver-status",solverState);
+    setReadout("solver-meta",solverState);
     const ready=metrics.dataStatus==="ready";
-    document.querySelector("#solver-grid").textContent=ready?`${metrics.grmhdResolution.join(" × ")} · ${metrics.grmhdFrames} 个计算快照`:"网格与历史待校验";
-    document.querySelector("#solver-latest").textContent=ready?`最新 t=${metrics.latestSimulationTime.toFixed(0)}`:"等待计算数据";
-    document.querySelector("#solver-observation").textContent=ready?`观测 t=${(metrics.observationTime??metrics.simulationTime??350).toFixed(0)}`:"观测时刻待选定";
-    document.querySelector("#solver-rate").textContent=metrics.continuationStatus==="finite-3d"?"独立原生求解器":`${(metrics.solverStepRate??0).toFixed(1)} GM/c³/s`;
-    document.querySelector("#solver-history").textContent=metrics.continuationStatus==="finite-3d"?"有限三维快照 · 不外推未计算时刻":metrics.historyMissing?"光路历史缺失 · 仅使用缓存窗口":"历史完整";
-    if(!ready)document.querySelector("#solver-history").textContent=metrics.dataStatus==="error"?"无可用计算历史":"历史待校验";
-    else if(metrics.continuationStatus==="unavailable")document.querySelector("#solver-history").textContent="有限片段回退 · 不宣称持续求解";
+    setReadout("solver-grid",ready?`${metrics.grmhdResolution.join(" × ")} · ${metrics.grmhdFrames} 个计算快照`:"网格与历史待校验");
+    setReadout("solver-latest",ready?`最新 t=${metrics.latestSimulationTime.toFixed(0)}`:"等待计算数据");
+    setReadout("solver-observation",ready?`观测 t=${(metrics.observationTime??metrics.simulationTime??350).toFixed(0)}`:"观测时刻待选定");
+    setReadout("solver-rate",metrics.continuationStatus==="finite-3d"?"独立原生求解器":`${(metrics.solverStepRate??0).toFixed(1)} GM/c³/s`);
+    let history=metrics.historyMissing?"光路历史缺失 · 仅使用缓存窗口":"历史完整";
+    if(!ready)history=metrics.dataStatus==="error"?"无可用计算历史":"历史待校验";
+    else if(metrics.continuationStatus==="unavailable")history="有限片段回退 · 不宣称持续求解";
+    else if(metrics.continuationStatus==="finite-3d")history="有限三维快照 · 不外推未计算时刻";
+    setReadout("solver-history",history);
     const diagnostics=metrics.solverDiagnostics;
-    document.querySelector("#solver-diagnostics").textContent=diagnostics?.length>=8?`质量 ${(diagnostics[4]*100).toFixed(3)}% · 内能 ${(diagnostics[5]*100).toFixed(3)}% · 坐标 divB~${diagnostics[6].toExponential(1)} · u漂移 ${diagnostics[7].toExponential(1)}`:"守恒与约束诊断等待中";
-    if(metrics.nativeDiagnostics)document.querySelector("#solver-diagnostics").textContent=`原生 divB ${metrics.nativeDiagnostics.maxDivB.toExponential(1)} · 四速度误差 ${metrics.nativeDiagnostics.maxVelocityNormError.toExponential(1)}`;
-    const renderState=document.querySelector("#render-state");
-    renderState.textContent=state.paused?"画面已暂停":state.waitingForData?"等待热流数据":metrics.continuationStatus==="computing"?"持续求解中":"相对论辐射成像";
+    if(metrics.nativeDiagnostics)setReadout("solver-diagnostics",`原生 divB ${metrics.nativeDiagnostics.maxDivB.toExponential(1)} · 四速度误差 ${metrics.nativeDiagnostics.maxVelocityNormError.toExponential(1)}`);
+    else setReadout("solver-diagnostics",diagnostics?.length>=8?`质量 ${(diagnostics[4]*100).toFixed(3)}% · 内能 ${(diagnostics[5]*100).toFixed(3)}% · 坐标 divB~${diagnostics[6].toExponential(1)} · u漂移 ${diagnostics[7].toExponential(1)}`:"守恒与约束诊断等待中");
+    setReadout("render-state",state.paused?"画面已暂停":state.waitingForData?"等待热流数据":metrics.continuationStatus==="computing"?"持续求解中":"相对论辐射成像");
   }
   function snapshot() {
     const model=renderer.physical?astrophysics.model(state):physics.model(state);
@@ -465,6 +623,9 @@
   function updateUI(message) {
     const model=renderer.physical?astrophysics.model(state):physics.model(state);
     const recorded=renderer.physical&&model.recorded,volume=recorded&&model.flow==="grmhd3d";
+    // Solver visibility only changes with the preset, never with frame time.
+    document.querySelector("#solver-readout").hidden=!recorded;
+    document.querySelector("#solver-group").hidden=!recorded;
     const orbital=renderer.physical&&Boolean(model.orbit);
     // Recorded data and the orbital trajectory both fix the metric.
     const locked=recorded||orbital;
@@ -496,9 +657,7 @@
     const spinBound=Math.sqrt(Math.max(0,.998**2-(model.charge||0)**2));
     fields.spin.min=String(-spinBound);fields.spin.max=String(spinBound);
     fields.charge.max=String(Math.min(.95,Math.sqrt(Math.max(0,.998**2-model.spin**2))));
-    const densityText=densityLabel(state.density);
-    syncRange(fields.density,state.density,densityText);
-    document.getElementById("density-value").textContent=densityText;
+    updateDensityControl(volume);
     updateZoomControls();
     // Native sliders expose the joint subextremal constraint before input.
     fields.spin.disabled=!spinActive||recorded;
@@ -532,7 +691,13 @@
     const bandHelp={visible:"380–780 nm · 光谱积分",xray:"0.5–10 keV · 强度显色",radio:"230 GHz · 强度显色",bolometric:"总辐射 · 强度显色"};
     if(model.diskTemperature)bandHelp.xray+="。低温盘的 X 射线极弱，切回可见光可观察盘面。";
     document.querySelector("#band-help").textContent=bandHelp[state.band];
-    document.querySelector("#display-help").textContent={intensity:"颜色由波段与辐射强度决定。",linear:"短线方向为线偏振方向，长度对应偏振比例。",circular:"橙色为正 V，蓝色为负 V；比例显示增益 20。",accuracy:"粉色为未收敛，红色为无效；绿色显示局部积分误差。"}[state.display];
+    let intensityHelp="颜色由波段与辐射强度决定。";
+    if(state.band===model.band){
+      if(recorded)intensityHelp="远观时增强射电暗部和流动纹理，显示热流的层次。";
+      else if(model.flow==="vacuum")intensityHelp="点亮偏折的星光，观察无盘黑洞的透镜环。";
+      else intensityHelp="远观时采用电影化调色，突出盘面细丝和光环。";
+    }
+    document.querySelector("#display-help").textContent={intensity:intensityHelp,linear:"短线方向为线偏振方向，长度对应偏振比例。",circular:"橙色为正 V，蓝色为负 V；比例显示增益 20。",accuracy:"粉色为未收敛，红色为无效；绿色显示局部积分误差。"}[state.display];
     document.querySelector("#isco-value").textContent=`${model.isco.toFixed(2)} r_g`;
     document.querySelectorAll("[data-model]").forEach(button=>{
       button.setAttribute("aria-pressed",String(button.dataset.model===state.model));
@@ -583,7 +748,7 @@
   }
   function applySettings(settings,message,{resetCamera=false}={}) {
     // Check the entire update before changing state so failed agent input is atomic.
-    const limits={spin:[-.998,.998],charge:[0,.95],tilt:[-89,89],speed:[.1,3],density:[Number(fields.density.min),Number(fields.density.max)],zoom:[navigation.limits.min,navigation.limits.max],exposure:[.05,5]};
+    const limits={spin:[-.998,.998],charge:[0,.95],tilt:[-89,89],speed:[.1,3],density:[Number(densityRange.min),Number(densityRange.max)],zoom:[navigation.limits.min,navigation.limits.max],exposure:[.05,5]};
     for(const [key,value] of Object.entries(settings)) {
       if(Object.hasOwn(limits,key)) {
         const [min,max]=limits[key];
@@ -625,7 +790,7 @@
     }
     const restartCamera=cameraChange||resetCamera||presetApplied;
     const resuming=patch.falling===true&&!restartCamera&&Number.isFinite(state.flightRadius)&&Number.isFinite(state.flightLens);
-    if(restartCamera){state.falling=false;state.flightRadius=null;state.flightLens=null;}
+    if(restartCamera){state.falling=false;state.flightRadius=null;state.flightLens=null;state.flightStartRadius=null;}
     const becamePaused=!state.paused&&next.paused;
     Object.assign(state,patch);
     // Yaw and accumulated drift both rotate the camera. Reset them together
@@ -635,7 +800,11 @@
     // Resuming keeps the lens that fixed the journey's field of view; animate has
     // replaced viewZoom with the journey's own zoom, so re-deriving the lens from
     // it would change the framing mid-fall.
-    if(patch.falling===true){const camera=astrophysics.camera(state,candidate);state.flightRadius=camera.r;if(!resuming)state.flightLens=state.viewZoom*camera.r;}
+    if(patch.falling===true&&!resuming){
+      const camera=astrophysics.camera(state,candidate);
+      state.flightRadius=state.flightStartRadius=camera.r;
+      state.flightLens=state.viewZoom*camera.r;
+    }
     if(state.paused&&frame){cancelAnimationFrame(frame);frame=0;}
     if(becamePaused)renderer.refine?.();
     updateUI(message);requestRender();return snapshot();
@@ -656,15 +825,19 @@
       const increment=control.step;
       const stepKeys=control===element?["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","PageUp","PageDown","Home","End"]:["ArrowUp","ArrowDown"];
       control.addEventListener("keydown",event=>{
-        if(control.step===increment||!stepKeys.includes(event.key))return;
+        if(key==="density"||control.step===increment||!stepKeys.includes(event.key))return;
         control.step=increment;
         // At an endpoint the native key action may emit no input event.
         requestAnimationFrame(()=>updateUI());
       });
     }
     element.addEventListener("input",()=>{
-      if(element.step!==step)element.step=step;
-      try{applySettings({[key]:key==="zoom"?positionToZoom(Number(element.value)):Number(element.value)});}catch(error){updateUI(error.message);}
+      if(key!=="density"&&element.step!==step)element.step=step;
+      const position=Number(element.value);
+      let value=position;
+      if(key==="zoom")value=positionToZoom(position);
+      if(key==="density"&&state.scene==="grmhd3d")value=astrophysics.samplingTiers[position].density;
+      try{applySettings({[key]:value});}catch(error){updateUI(error.message);}
     });
     element.addEventListener("pointerdown",event=>{
       if(event.button!==0)return;if(key!=="exposure")rangePointers.add(event.pointerId);

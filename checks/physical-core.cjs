@@ -167,6 +167,55 @@ for(const radius of [4096,80,3,A.minimumRadius(distant,'infall')]){
  const zoom=A.zoomForRadius(radius,distant),pose=A.camera({zoom,tilt:18,yaw:0,observer:'infall',flightRadius:radius},distant);
  relative(pose.properTime,(distant.initialObserverDistance**1.5-radius**1.5)/(1.5*Math.sqrt(2)),2e-8);
 }
+// An opening crop may ease back to the wide lens, but each manual zoom
+// increment must still enlarge the projected image. Starting a journey at
+// any of these positions must preserve its first frame.
+for(const scene of ['plunge','grmhd3d','m87','sgrA','jet']){
+ const m=A.model({scene}),state={observer:'infall',look:'flight',tilt:m.tilt};
+ let previous=0;
+ for(const zoom of [1,1.4,1.75,2,2.25,2.65,2.9,3.5,4.4,6,9,12]){
+  const pose=A.camera({...state,zoom},m);
+  assert.ok(zoom*pose.framingScale>previous,`${scene} zoom reversed at ${zoom}`);
+  previous=zoom*pose.framingScale;
+  const first=A.camera({...state,zoom,flightRadius:pose.r,flightStartRadius:pose.r,flightLens:zoom*pose.r},m);
+  near(first.framingScale,pose.framingScale);
+  first.basis[2].forEach((v,i)=>near(v,pose.basis[2][i]));
+ }
+ near(A.camera({...state,zoom:1},m).framingScale,A.framingScale(m,'infall')*m.openingZoom);
+ near(A.camera({...state,zoom:12},m).framingScale,A.framingScale(m,'infall'));
+ const fixed={...state,zoom:1,observer:'static'};
+ assert.deepEqual(A.camera({...fixed,look:'outward'},m),A.camera(fixed,m));
+}
+// Lens magnification alone misses the changing angle of the capture cone
+// seen by an orbiting observer. Locate both edges with independent CPU rays
+// along the orbital plane, accounting for the camera's changing roll.
+for(const scene of ['plunge','grmhd3d']){
+ const m=A.model({scene}),tilt=m.tilt*Math.PI/180;
+ const normal=[0,Math.sin(tilt),Math.cos(tilt),0];
+ let previous=0;
+ for(const zoom of [2.5,2.82,2.86,2.9,3,3.15,3.25,3.5,3.7,4]){
+  const view=A.camera({observer:'infall',look:'flight',tilt:m.tilt,zoom},m);
+  const angle=Math.atan2(-R.metricDot(view.basis[0],normal,view.g),R.metricDot(view.basis[1],normal,view.g));
+  const captured=x=>{
+   const ray=R.trace(view,x*Math.cos(angle),x*Math.sin(angle),{escape:m.skyRadius});
+   assert.ok(ray.status==='captured'||ray.status==='escaped',ray.status);
+   return ray.status==='captured';
+  };
+  assert.ok(captured(0));
+  const edges=[-1,1].map(sign=>{
+   let inside=0,outside=sign*16;
+   assert.ok(!captured(outside));
+   for(let i=0;i<14;i++){
+    const mid=(inside+outside)/2;
+    if(captured(mid))inside=mid;else outside=mid;
+   }
+   return inside;
+  });
+  const diameter=(edges[1]-edges[0])*view.framingScale*zoom;
+  assert.ok(diameter>previous,`${scene} capture width reversed at ${zoom}×: ${previous} → ${diameter}`);
+  previous=diameter;
+ }
+}
 // Exposure, budget and playback do not invalidate immutable physical inputs.
 const cacheState={scene:'quasar',model:'kerr',spin:.65,charge:0,zoom:1,tilt:0,yaw:0,observer:'infall'},cachedModel=A.model(cacheState),cachedCamera=A.camera(cacheState,cachedModel);
 assert.equal(A.model({...cacheState,exposure:4,density:240000,paused:true}),cachedModel);assert.equal(A.camera({...cacheState,exposure:4},cachedModel),cachedCamera);

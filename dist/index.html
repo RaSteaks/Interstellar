@@ -10,20 +10,19 @@
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2308090d'/%3E%3Cg fill='none' stroke='%23accaff' stroke-width='1.6' transform='rotate(-16 16 16)'%3E%3Ccircle cx='16' cy='16' r='8'/%3E%3Cellipse cx='16' cy='16' rx='14' ry='4'/%3E%3C/g%3E%3C/svg%3E" />
     <!-- Content-derived cache tokens refresh the renderer and its display/readout contract together. -->
     <link rel="stylesheet" href="./styles.css?v=f6a59c5676f4" />
-    <!-- Physical kernels and both render paths use content hashes to keep cached resources consistent. -->
+    <!-- The Canvas fallback uses physics.js. The historical particle tracer
+         and its geodesic kernel are only needed by offline comparisons. -->
     <script src="./physics.js?v=feeabd95956b" defer></script>
-    <script src="./geodesics.js?v=3994483f3e19" defer></script>
     <script src="./navigation.js?v=409b42f65b6a" defer></script>
     <!-- Shared physical kernels precede the volume transfer solver and app state. -->
     <script src="./relativity.js?v=3961be9ebb49" defer></script>
-    <script src="./astrophysics.js?v=83faabba2064" defer></script>
+    <script src="./astrophysics.js?v=116bc4d13530" defer></script>
     <script src="./plasma.js?v=fb2973dfa046" defer></script>
     <!-- The continuation coordinator stays separate so finite-history fallback remains testable. -->
     <script src="./grmhd-continuation.js?v=21d6abd20a2e" defer></script>
     <!-- Refresh content hashes after shader or sampler edits so deployments load the matching render paths. -->
-    <script src="./physical-renderer.js?v=5713b8fa0455" defer></script>
-    <script src="./raytracer.js?v=352d044f1ce2" defer></script>
-    <script src="./app.js?v=81c1130be640" defer></script>
+    <script src="./physical-renderer.js?v=04f882c43554" defer></script>
+    <script src="./app.js?v=8ed665b41b77" defer></script>
   </head>
   <body>
     <main class="scene" id="scene" aria-label="黑洞观测站">
@@ -129,7 +128,7 @@
               </summary>
               <div class="group-body">
                 <div class="choice"><label for="band">观测波段</label><select id="band"><option value="visible">可见光</option><option value="xray">X 射线 · 强度显色</option><option value="radio">230 GHz · 强度显色</option><option value="bolometric">总辐射 · 强度显色</option></select><p id="band-help" class="control-help">380–780 nm · 光谱积分</p></div>
-                <div class="choice"><label for="display">成像内容</label><select id="display" aria-describedby="display-help"><option value="intensity">辐射强度</option><option value="linear">强度与线偏振方向</option><option value="circular">圆偏振 · 正负显色</option><option value="accuracy">积分精度 · 诊断显色</option></select><p id="display-help" class="control-help">颜色由波段与辐射强度决定。</p></div>
+                <div class="choice"><label for="display">成像内容</label><select id="display" aria-describedby="display-help"><option value="intensity">辐射强度</option><option value="linear">强度与线偏振方向</option><option value="circular">圆偏振 · 正负显色</option><option value="accuracy">积分精度 · 诊断显色</option></select><p id="display-help" class="control-help">远观时采用电影化调色，突出盘面细丝和光环。</p></div>
                 <div class="choice">
                   <button id="galaxy" type="button" aria-pressed="true" aria-describedby="galaxy-help">银河背景<span aria-hidden="true"></span></button>
                   <p id="galaxy-help" class="control-help">显示模拟银河星带与尘埃暗带。</p>
@@ -174,7 +173,7 @@
               </summary>
               <div class="group-body">
                 <p data-note="all">长度单位 r_g=GM/c²，时间单位 GM/c³。自适应光线积分在外部回溯时使用外向 Kerr–Schild 坐标，进入视界时使用入向坐标。有限盘厚与光路时延参与全部影像；纯强度热盘使用标量传输，偏振和热流使用四分量传输。更高阶穿盘持续积分，直到逃逸、捕获、光学厚度饱和或数值预算耗尽。</p>
-                <p data-note="afterglow">横穿阴影的亮带和上下弧光来自同一张薄盘。改变仰角，可以看见远侧盘面发出的光如何绕过黑洞。</p>
+                <p data-note="afterglow">上下拖动，看同一张薄盘的亮带与弧光如何交叠。镜头侧倾 9°，盘面仰角独立可调。远观时，可见光强度画面在计算结果上重绘盘面纹理与光环，并加入暖色调和微弱星光。靠近黑洞后逐渐恢复光线追踪原貌。</p>
                 <p data-note="afterglow">余辉盘从最内稳定圆轨道延伸到 20 r_g。圆轨道上的气体由外部加热，以 4500 K 为温标向外冷却。光线在不同高度穿过气体时，局部密度改变遮挡，受热程度改变颜色和厚度。</p>
                 <p data-note="afterglow">湍流来自 Athena++ 的三维等温剪切箱，原始网格为 48 × 96 × 24。取后期 31 帧的相对密度和磁场应力，按发光时刻和局部轨道速度投影到盘面。有限片段交叠复用，加热强度为估计值。未求解克尔时空下整张薄盘的流体与辐射反馈。</p>
                 <p data-note="all">银河为模拟星空。逃逸光线按引力偏折与透射率显示星光。射电、X 射线的银河为光学参考层。远观扩展热盘时，暗淡外盘另有宽视场衬景。可在成像设置中关闭银河背景。</p>
@@ -184,7 +183,7 @@
                 <p data-note="grmhd">热流与喷流使用本地生成的 64×64 轴对称 GRMHD 历史，固定 a=0.9375、Q=0；t=800 另有完整双精度检查点，播放接近历史边界时由单 Worker 分批进行守恒标量有限体积延拓并以最新完整状态成像。该延拓仍不宣称完整重新运行 iharm2d_v3，也不是持续演化的三维 GRMHD 或对 M87*、银河系中心的观测拟合。</p>
                 <p data-note="grmhd3d">“全局三维 GRMHD”读取独立 Athena++ 求解器生成的密度、内能、四速度与磁场；按真实方位角和延迟发光时刻采样，不使用发光纹理扰动。当前只计算 230 GHz 热同步辐射，颜色为强度显色。网格、计算时长和原生约束见读数与数据来源；历史有限，不循环或外推。到达末时刻可重置三维场景，或继续独立求解器后更新数据。粗网格、极区裁切、有限历史和未计算辐射反馈均限制其适用范围，不宣称湍流统计已收敛。</p>
                 <p data-note="plunge">“史瓦西 · 绕行坠落”采用 E=1、L=3.995，从 80 r_g 出发，沿倾斜轨道绕行后跨越视界。该场景规定发光盘外缘为 25 r_g，局部发光结构随流体角速度转动，为保持环平均辐射通量的参数化扰动，未求解三维湍流。默认总辐射使用暖色强度显色，可切换可见光查看光谱颜色；不代表银河系中心的实测吸积流。</p>
-                <p data-note="all">可见光按黑体光谱和 CIE 色匹配函数积分。X 射线、射电、总辐射及圆偏振使用标明含义的显色。曝光用于显示，不代表光度标定。</p>
+                <p data-note="all">各预设的默认波段使用电影化强度画面。远观时，热盘会增强盘纹和光环，射电场景会提亮暗部并增强纹理，孤立黑洞会突出星空的透镜弧。颜色与细节经过艺术处理，不能据此测量光度或半径。偏振和积分精度视图保留独立显色。</p>
                 <p data-note="all">通常自由落体采用 E=1、L=0。相机轨迹和弯曲光路均在浏览器中计算，未使用预录视频。旅程按缩放的固有时间推进，并计算运动像差与频移。视界内仍追踪可抵达的外界光，不额外渐黑。兼容画面只提供粒子投影。</p>
                 <div class="readouts model-readouts"><div class="model-readout"><span>计算半径</span><output id="computational-radius-value">准备中</output></div><div class="model-readout"><span>初始观察距离</span><output id="observer-distance-value">准备中</output></div></div>
                 <p id="timing-source" class="control-help">计时来源：准备中</p>

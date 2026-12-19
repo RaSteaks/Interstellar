@@ -70,7 +70,9 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
       report.assets.push({ asset, contentType, bytes: bytes.length });
     }
 
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
+    // Start with a cold cache. A previously decoded large source can mask
+    // an unnecessary second request when resizing to the compact view.
+    const context = await browser.newContext({ viewport: { width: 568, height: 320 }, deviceScaleFactor: 1, reducedMotion: 'reduce' });
     const page = await context.newPage();
     activePage = page;
     const requests = [];
@@ -88,10 +90,18 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
     await page.waitForLoadState('networkidle');
     assert.ok(requests.every(request => request.method === 'GET' && ['document', 'stylesheet', 'image'].includes(request.type)));
     assert.ok(requests.every(request => new URL(request.url).origin === new URL(base).origin));
+    const covers = requests.filter(request => request.type === 'image').map(request => new URL(request.url).pathname);
+    assert.deepEqual([...new Set(covers)], ['/preview/afterglow-1152.jpeg'], 'Compact preview fetched the large image');
     report.previewRequests = requests;
 
-    for (const viewport of [{ width: 1280, height: 800 }, { width: 640, height: 400 }, { width: 390, height: 844 }]) {
+    for (const viewport of [
+      { width: 1280, height: 800 }, { width: 640, height: 400 }, { width: 390, height: 844 },
+      { width: 320, height: 568 }, { width: 568, height: 320 }, { width: 1400, height: 450 },
+      { width: 320, height: 300 }, { width: 360, height: 320 }, { width: 390, height: 260 },
+      { width: 512, height: 256 }, { width: 320, height: 180 }, { width: 960, height: 276 },
+    ]) {
       await page.setViewportSize(viewport);
+      await page.locator('.preview-image').evaluate(image => image.decode());
       const layout = await page.evaluate(() => {
         const image = document.querySelector('.preview-image');
         return {
@@ -110,6 +120,11 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
       if (viewport.width <= viewport.height) {
         assert.ok(layout.image.height > 0 && layout.image.bottom <= layout.caption.top + 1, 'Portrait caption overlaps the disk');
       }
+      if (viewport.width > viewport.height && (viewport.width <= 600 || viewport.width / viewport.height >= 2)) {
+        assert.ok(layout.image.left >= layout.caption.right - 1, 'Landscape text covers the disk');
+        assert.ok(layout.title.right <= layout.image.left && layout.text.right <= layout.image.left, 'Caption text spills into the image');
+        assert.ok(layout.image.width >= viewport.width / 2 && layout.image.width <= 2 * layout.image.height, 'Landscape crop loses the arcs');
+      }
       for (const box of [layout.caption, layout.title, layout.text]) {
         assert.ok(box.width > 0 && box.height > 0 && box.left >= 0 && box.right <= viewport.width + 1 && box.top >= 0 && box.bottom <= viewport.height + 1, 'Caption outside viewport');
       }
@@ -123,7 +138,7 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
     const fallbackContext = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1280, height: 800 } });
     const fallback = await fallbackContext.newPage();
     activePage = fallback;
-    await fallback.route('**/screenshot.jpeg', route => route.abort());
+    await fallback.route('**/*.jpeg', route => route.abort());
     await fallback.goto(base + '/preview/');
     assert.ok(await fallback.locator('#preview-title').isVisible());
     assert.match(await fallback.locator('.preview-description').innerText(), /吸积盘.*引力透镜/);

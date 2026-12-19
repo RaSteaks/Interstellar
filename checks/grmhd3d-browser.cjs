@@ -38,13 +38,28 @@ const output=path.join(__dirname,'../verification/grmhd3d/browser',engine);fs.mk
   report.ui.push({case:'unsupported GPU reads only the manifest and explains its array texture limit',capacityMessage,nativeRequests});
   await limited.screenshot({path:path.join(output,'native-layer-limit.png')});await limited.close();
   const gpu=await context.newPage();attach(gpu);await gpu.goto(base+'/checks/physical-browser.html');await gpu.waitForFunction(()=>window.result);
+  let previous;
   for(const radius of smoke?[40]:[40,15,6,3,2.01,1.99,.7]){
    const captured=await gpu.evaluate(async radius=>{
     const result=await runPhysicalCase({scene:'grmhd3d',reuse:radius!==40,observer:'infall',look:'center',flightRadius:radius,flightLens:40,density:4096});
-    return {result,png:document.getElementById('cosmos').toDataURL('image/png')};
+    return {result,diagnostic:currentEngine.readback().diagnostic,png:document.getElementById('cosmos').toDataURL('image/png')};
    },radius);
    const result=captured.result;report.gpu.push({radius,...result});assert.equal(result.dataStatus,'ready');assert.equal(result.fluid,'grmhd3d');assert.equal(result.continuationStatus,'finite-3d');
    assert.equal(result.finite,true);assert.equal(result.invalidRays,0);assert.equal(result.unfinishedRays,0);assert.equal(result.waitingForData,false);assert.ok(result.light>0);assert.ok(result.polarizationError<1e-5);
+   // A timed-out draw can leave a tile of valid-looking diagnostics from
+   // the previous observer. Check the actual samples, including error and
+   // optical depth, so even an entirely dark region reveals stale writes.
+   const data=captured.diagnostic;
+   assert.equal(data.length,result.raySamples*4);
+   if(previous){
+    let unchanged=0;
+    for(let i=0;i<data.length;i+=4){
+     const same=data[i]===previous[i]&&data[i+1]===previous[i+1]&&data[i+2]===previous[i+2]&&data[i+3]===previous[i+3];
+     unchanged=same?unchanged+1:0;
+     assert.ok(unchanged<16,`Stale 3D diagnostic strip at r=${radius}, pixel ${i/4}`);
+    }
+   }
+   previous=data;
    fs.writeFileSync(path.join(output,`native-r${radius}.png`),Buffer.from(captured.png.split(',')[1],'base64'));console.log('3D GPU PASS',radius,result.light);
   }
   const evolution=await gpu.evaluate(async()=>{
@@ -57,11 +72,11 @@ const output=path.join(__dirname,'../verification/grmhd3d/browser',engine);fs.mk
    // Reuse each transport program and its 3D textures across the three
    // observer events. Retain only the small readbacks for the comparison.
    const radii=[15,3,1.5],reference=[],results=[];
-   for(const forceTransportODE of [false,true]){
+   for(const variant of [{},{forceTransportODE:true},{forceSingleVolumePass:true}]){
     for(const [i,radius] of radii.entries()){
-     const metrics=await runPhysicalCase({scene:'grmhd3d',observer:'infall',look:'center',flightRadius:radius,flightLens:40,density:1024,reuse:i>0,verification:{progressiveSamples:1,rayBudget:1024,forceTransportODE}});
+     const metrics=await runPhysicalCase({scene:'grmhd3d',observer:'infall',look:'center',flightRadius:radius,flightLens:40,density:1024,reuse:i>0,verification:{progressiveSamples:1,rayBudget:1024,...variant}});
      const image=currentEngine.readback(),status={mode:metrics.screenTransport,invalid:metrics.invalidRays,unfinished:metrics.unfinishedRays,light:metrics.light,dataStatus:metrics.dataStatus};
-     if(!forceTransportODE){reference.push({image,status});continue;}
+     if(!variant.forceTransportODE&&!variant.forceSingleVolumePass){reference.push({image,status});continue;}
      const first=reference[i].image;
      const compare=name=>{
       let norm=0,difference=0,maximum=0;
@@ -71,18 +86,53 @@ const output=path.join(__dirname,'../verification/grmhd3d/browser',engine);fs.mk
       }
       return {norm,difference,relative:difference/Math.max(norm,1e-30),maximum};
      };
-     results.push({radius,analytic:reference[i].status,numerical:status,radiance:compare('radiance'),stokes:compare('stokes')});
+     if(variant.forceSingleVolumePass){
+      // The connection oracle also uses transform feedback. Check against
+      // uninterrupted rays separately so a shared state-copy bug cannot pass.
+      let changedStatus=0;
+      for(let j=0;j<image.diagnostic.length;j+=4)if(first.diagnostic[j]!==image.diagnostic[j])changedStatus++;
+      results[i].continuous={status,changedStatus,radiance:compare('radiance'),stokes:compare('stokes')};
+     }else results.push({radius,analytic:reference[i].status,numerical:status,radiance:compare('radiance'),stokes:compare('stokes')});
     }
    }
    return results;
   });
   for(const result of report.screen){
    assert.equal(result.analytic.mode,'schwarzschild-plane');assert.equal(result.numerical.mode,'connection-ode');
-   for(const mode of [result.analytic,result.numerical]){assert.equal(mode.invalid,0);assert.equal(mode.unfinished,0);}
+   for(const mode of [result.analytic,result.numerical,result.continuous.status]){assert.equal(mode.invalid,0);assert.equal(mode.unfinished,0);}
+   assert.equal(result.continuous.changedStatus,0);
+   assert.ok(result.continuous.radiance.relative<1e-5&&result.continuous.stokes.relative<1e-5,JSON.stringify(result));
    assert.ok(result.radiance.norm>0&&result.stokes.norm>0);
    // The ODE has finite transport and geodesic tolerances; this compares the
    // physical screen/Stokes result, including the emitter's gauge projection.
    assert.ok(result.radiance.relative<1e-4,JSON.stringify(result));assert.ok(result.stokes.relative<1e-4,JSON.stringify(result));
+  }
+  // Leave one ray buffer unallocated, including the case where the first
+  // one already succeeded. The same context and engine must recover on reset.
+  report.allocationRetries=[];
+  if(!smoke)for(const failAt of [1,2]){
+   const retry=await gpu.evaluate(async failAt=>{
+    const gl=document.getElementById('cosmos').getContext('webgl2'),original=gl.bufferData;
+    const options={scene:'grmhd3d',observer:'infall',look:'center',flightRadius:15,flightLens:40,verification:{rayBudget:1024,disableTimers:true}};
+    let count=0,failed;
+    gl.bufferData=function(target,size,usage){
+     // Invalid storage size produces a real GL error without exhausting VRAM.
+     if(target===gl.ARRAY_BUFFER&&usage===gl.DYNAMIC_COPY&&++count===failAt)return original.call(this,target,-1,usage);
+     return original.apply(this,arguments);
+    };
+    try{failed=await runPhysicalCase(options);}
+    finally{gl.bufferData=original;}
+    const engine=currentEngine;
+    engine.resetSimulation();
+    const recovered=await runPhysicalCase({...options,reuse:true});
+    return {failAt,failed:failed.dataStatus,recovered:recovered.dataStatus,same:currentEngine===engine,
+     light:recovered.light,finite:recovered.finite,invalid:recovered.invalidRays,unfinished:recovered.unfinishedRays,
+     lost:gl.isContextLost(),error:gl.getError()};
+   },failAt);
+   report.allocationRetries.push(retry);
+   assert.equal(retry.failed,'error');assert.equal(retry.recovered,'ready');
+   assert.ok(retry.same&&!retry.lost&&retry.error===0&&retry.finite&&retry.light>0,JSON.stringify(retry));
+   assert.equal(retry.invalid+retry.unfinished,0);
   }
   const old=await gpu.evaluate(()=>runPhysicalCase({scene:'m87',observer:'static',density:4096}));assert.equal(old.dataStatus,'ready');assert.equal(old.finite,true);assert.equal(old.invalidRays,0);assert.equal(old.unfinishedRays,0);report.legacy=old;await gpu.close();
   if(smoke){report.passed=true;console.log('PASS: native 3D smoke, actual time evolution and legacy 2D loading.');return;}
@@ -99,6 +149,26 @@ const output=path.join(__dirname,'../verification/grmhd3d/browser',engine);fs.mk
   assert.equal(await page.locator('#restore-preset').textContent(),'重置三维场景');assert.equal(await page.locator('[data-model="kerr"]').isEnabled(),false);
   await page.locator('#solver-group > summary').click();assert.match(await page.locator('#solver-grid').textContent(),/96 × 64 × 32/);assert.match(await page.locator('#solver-rate').textContent(),/独立原生求解器/);
   await page.screenshot({path:path.join(output,'native-data-controls.png')});report.ui.push({case:'actual grid, finite source, metric and band locks',passed:true});
+  // A volume tier must change the real grid. A different global budget in
+  // the same tier must preserve the four completed samples and their cache.
+  const grids=[];
+  for(const density of [32000,128000,160000,256000,384000]){
+   await configure({density});
+   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   await page.waitForFunction(()=>{
+    const r=observationTools.get_observation.execute({}).render;
+    return r.progressiveSamples===4&&r.diagnosticCurrent&&!r.diagnosticPending&&!r.volumeGpuBusy&&document.querySelector('#flight-status').hidden;
+   },null,{timeout:90000});
+   const measured=await observe(),r=measured.render;
+   assert.equal(measured.density,density);assert.equal(r.invalidRays,0);assert.equal(r.unfinishedRays,0);
+   assert.equal(measured.samples.actual,r.traceWidth*r.traceHeight);
+   assert.ok(measured.samples.actual>0&&measured.samples.actual<=64000);
+   grids.push({density,rays:measured.samples.actual,builds:r.geodesicBuilds});
+  }
+  assert.ok(grids[0].rays<grids[1].rays&&grids[1].rays<grids[3].rays&&grids[3].rays<grids[4].rays,JSON.stringify(grids));
+  assert.equal(grids[1].rays,grids[2].rays);assert.equal(grids[1].builds,grids[2].builds);
+  report.ui.push({case:'native tiers change the actual grid and preserve equivalent settled samples',grids,passed:true});
+  await configure({density:16000});
   const rejected=await page.evaluate(()=>{const before=observationTools.get_observation.execute({});try{observationTools.configure_observation.execute({model:'kerr',spin:.5});return {accepted:true};}catch(error){return {message:error.message,before,after:observationTools.get_observation.execute({})};}});
   assert.ok(rejected.message);assert.equal(rejected.before.model,rejected.after.model);assert.equal(rejected.before.spin,rejected.after.spin);
   // A restored context must upload its own volume textures without errors
@@ -123,7 +193,9 @@ const output=path.join(__dirname,'../verification/grmhd3d/browser',engine);fs.mk
   // Wait for the application's actual capability state before starting motion.
   await page.waitForFunction(()=>!document.getElementById('fall').disabled);
   await configure({zoom:6,density:64000});
-  await page.waitForFunction(()=>{const s=observationTools.get_observation.execute({});return s.flight.r<2&&s.render.dataStatus==='ready'&&s.render.progressiveSamples===4&&!s.render.volumeGpuBusy;},null,{timeout:90000});
+  await page.waitForFunction(()=>{const s=observationTools.get_observation.execute({});return s.flight.r<2&&s.render.dataStatus==='ready'&&s.render.progressiveSamples===4&&!s.render.volumeGpuBusy&&s.render.diagnosticCurrent;},null,{timeout:90000});
+  const closeView=(await observe()).render;
+  assert.equal(closeView.invalidRays,0);assert.equal(closeView.unfinishedRays,0);
   assert.equal(await page.evaluate(()=>document.getElementById('cosmos').getContext('webgl2').isContextLost()),false);
   await page.screenshot({path:path.join(output,'native-dense-zoom.png')});report.ui.push({case:'eased dense-volume zoom settles with actual 3D history and a live WebGL context',passed:true});
   await configure({zoom:1,density:16000});await page.waitForFunction(()=>observationTools.get_observation.execute({}).flight.r===40);

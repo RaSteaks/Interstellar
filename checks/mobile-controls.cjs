@@ -68,8 +68,11 @@ const closeTo=(a,b,message)=>assert.ok(Math.abs(a-b)<=1,message+': '+a+' vs '+b)
     const panel=document.getElementById('controls'),header=document.querySelector('.panel-top'),toggle=document.querySelector('.control-toggle'),box=element=>element.getBoundingClientRect().toJSON();
     return [.25,.5,.75].map(fraction=>{
       panel.scrollTop=(panel.scrollHeight-panel.clientHeight)*fraction;
-      const h=header.getBoundingClientRect(),style=getComputedStyle(header),hit=document.elementFromPoint(h.left+3,h.top+3);
-      return {fraction,scrollTop:panel.scrollTop,header:box(header),close:box(toggle),position:style.position,background:style.backgroundColor,opacity:style.opacity,zIndex:style.zIndex,headerOwnsTopLayer:hit===header||header.contains(hit),labels:Array.from(header.querySelectorAll('.wordmark,#controls-title,#shortcuts-open,#preset-customized,#restore-preset,#scene-choice')).filter(element=>element.getBoundingClientRect().height>0).map(element=>({name:element.id||element.className,box:box(element)}))};
+      const h=header.getBoundingClientRect(),style=getComputedStyle(header);
+      // The rounded panel clips its top corners. Probe the visible top and
+      // bottom edges, including the boundary where controls scroll underneath.
+      const headerOwnsTopLayer=[h.top+3,h.bottom-3].every(y=>header.contains(document.elementFromPoint(h.left+h.width/2,y)));
+      return {fraction,scrollTop:panel.scrollTop,header:box(header),close:box(toggle),position:style.position,background:style.backgroundColor,opacity:style.opacity,zIndex:style.zIndex,headerOwnsTopLayer,labels:Array.from(header.querySelectorAll('.wordmark,#controls-title,#shortcuts-open,#preset-customized,#restore-preset,#scene-choice')).filter(element=>element.getBoundingClientRect().height>0).map(element=>({name:element.id||element.className,box:box(element)}))};
     });
   });
   const assertShortHeader=probes=>{

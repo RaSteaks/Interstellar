@@ -56,6 +56,34 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
   assert.ok(Math.min(afterglow.lower,afterglow.foreground,afterglow.upper)>afterglow.gap+.001,JSON.stringify(afterglow));
   assert.ok(afterglow.change>.01&&afterglow.scalarError<.001,JSON.stringify(afterglow));
   report.afterglow=afterglow;
+  // Inspect the final colour buffer separately from the physical readings.
+  // The bright arc switches sides across the disk plane, while both arcs
+  // and the diagonal foreground must remain visible even exactly edge-on.
+  report.afterglowDisplay=await gpu.evaluate(async()=>{
+   await runPhysicalCase({scene:'afterglow',observer:'infall',galaxy:false,verification:{displayEnhancements:true,deferSky:true,rayBudget:16384}});
+   const gl=document.getElementById('cosmos').getContext('webgl2');
+   const size={width:640,height:400,scale:400*.028},pixels=new Uint8Array(size.width*size.height*4);
+   const sample=(x,start,end)=>{
+    let total=0,moment=0,peak=0;
+    for(let y=start;y<end;y++){
+     const i=4*(y*size.width+x),value=.3*pixels[i]+.6*pixels[i+1]+.1*pixels[i+2];
+     total+=value;moment+=value*y;peak=Math.max(peak,value);
+    }
+    return {total,peak,centre:moment/total};
+   };
+   return [-4,0,4].map(tilt=>{
+    caseState.tilt=tilt;currentEngine.draw(size,0);
+    gl.readPixels(0,0,size.width,size.height,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+    return {tilt,lower:sample(320,25,112).total,upper:sample(320,288,375).total,
+     foreground:sample(320,160,240).peak,shadow:tilt<0?sample(320,140,155).peak:sample(320,245,260).peak,
+     rise:sample(500,100,300).centre-sample(140,100,300).centre};
+   });
+  });
+  for(const view of report.afterglowDisplay){
+   assert.ok(view.foreground>100&&view.shadow<40&&view.rise>20,JSON.stringify(view));
+   assert.ok(Math.min(view.upper,view.lower)>500,JSON.stringify(view));
+   if(view.tilt)assert.ok((view.upper-view.lower)*view.tilt>0,JSON.stringify(view));
+  }
   // Verify both kinds of background: light on escaped rays, and the
   // separate optical reference in otherwise dark non-visible bands.
   report.galaxy=[];
@@ -328,9 +356,33 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
   report.ui.push({name:'MRI integrity failure keeps a smooth thermal disk and permits switching scenes'});
   await corrupted.close();
   const fallback=await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce'});await fallback.addInitScript(()=>{const original=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(kind,...args){return kind==='webgl2'?null:original.call(this,kind,...args);};});
-  await fallback.goto(base+'/dist/');await fallback.waitForTimeout(350);assert.equal(await fallback.locator('#scene-choice').isDisabled(),true);assert.equal(await fallback.locator('#fall').isDisabled(),true);assert.match(await fallback.locator('#render-state').textContent(),/兼容/);
+  fallback.on('pageerror',e=>report.errors.push(e.message));
+  await fallback.goto(base+'/dist/');await fallback.waitForFunction(()=>document.getElementById('cosmos').width===innerWidth&&document.getElementById('particle-count').textContent.includes('PT'));
+  assert.equal(await fallback.locator('#scene-choice').isDisabled(),true);assert.equal(await fallback.locator('#fall').isDisabled(),true);assert.match(await fallback.locator('#render-state').textContent(),/兼容/);
   await fallback.locator('.control-toggle').click();assert.equal(await fallback.locator('#tilt-value').inputValue(),'8');await fallback.locator('#reset').click();assert.equal(await fallback.locator('#tilt-value').inputValue(),'8');await fallback.keyboard.press('Escape');assert.equal(await fallback.locator('.control-shell').getAttribute('open'),null);
-  await fallback.screenshot({path:path.join(output,'canvas-fallback.png')});report.ui.push({name:'forced Canvas fallback, honest limits and reset'});await fallback.close();
+  await fallback.screenshot({path:path.join(output,'canvas-fallback.png')});
+  // A cached backdrop must respond to the sky switch. With no sky or
+  // automatic camera motion, changes during playback come from the disk.
+  const projection=await fallback.evaluate(async()=>{
+   const canvas=document.getElementById('cosmos'),context=canvas.getContext('2d');
+   const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+   const pixels=()=>context.getImageData(0,0,canvas.width,canvas.height).data;
+   const changes=(a,b)=>a.reduce((n,value,i)=>n+Number(Math.abs(value-b[i])>3),0);
+   const sky=document.getElementById('galaxy'),pause=document.getElementById('pause');
+   const initial=pixels();
+   sky.click();await frame();const isolated=pixels();
+   sky.click();await frame();const restored=changes(initial,pixels());
+   sky.click();await frame();
+   pause.click();
+   for(let i=0;i<8;i++)await frame();
+   pause.click();await frame();const stopped=pixels();
+   await frame();
+   return {count:document.getElementById('density').valueAsNumber,sky:changes(initial,isolated),restored,
+    motion:changes(isolated,stopped),paused:changes(stopped,pixels())};
+  });
+  assert.equal(projection.count,5000);
+  assert.ok(projection.sky>100&&projection.restored===0&&projection.motion>1000&&projection.paused===0,JSON.stringify(projection));
+  report.ui.push({name:'Canvas fallback, limits, reset, sky switch and moving trails',projection});await fallback.close();
   assert.deepEqual(report.errors,[]);report.passed=true;
   console.log('PASS: '+report.gpu.length+' actual GPU cases, float32 coefficient oracles, causal movie changes, exposure invariance, production controls, atomic validation, interior observer, proper-time journey, reduced motion, short desktop layout and Canvas fallback.');
  }catch(error){report.failure=error.stack;throw error;}

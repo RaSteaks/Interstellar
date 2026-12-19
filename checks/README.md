@@ -10,7 +10,7 @@ node checks/run.cjs
 
 | 分组 / 文件 | 唯一职责 |
 | --- | --- |
-| core · `physical-core.cjs` | 当前科学核心：时空、光谱、传输、世界线、偏振屏幕、二维数据完整性；包含原 orbital / screen 数值检查 |
+| core · `physical-core.cjs` | 当前科学核心：时空、光谱、传输、世界线、绕行视角下的光线捕获宽度、偏振屏幕、二维数据完整性；包含原 orbital / screen 数值检查 |
 | core · `render-physics.cjs` | 历史数值基准与 Canvas 共用物理：光线、盘面、坠落粒子；不检查旧 GPU 着色器的源码结构 |
 | core · `navigation.cjs` | 缩放映射、手势输入、去重、缓动和漂移步进 |
 | core · `idle-drift.cjs` | 真实 app 状态与事件整合：暂停、减少动态效果、预设、原子拒绝和旅程；DOM/GPU 使用替身 |
@@ -32,13 +32,13 @@ PLAYWRIGHT_MODULE=/path/to/playwright node checks/physical-browser.cjs http://12
 
 | 文件 | 运行时机与范围 |
 | --- | --- |
-| `physical-browser.cjs` | 通用渲染/桌面控件变更，覆盖余辉湍流加载与损坏回退、银河开关与原始辐射不变、多物理场景、各波段 Stokes I 对照、临界曲线频移与循环内天空对照、星点加宽通量、轴对称转视角复用、系数 CPU/GPU 对照、真实 Worker、原生控件和 Canvas 回退 |
+| `physical-browser.cjs` | 通用渲染/桌面控件变更，覆盖余辉湍流加载与损坏回退、仰角过零时的前景亮带与上下弧换侧、银河开关与原始辐射不变、多物理场景、各波段 Stokes I 对照、临界曲线频移与循环内天空对照、星点加宽通量、轴对称转视角复用、系数 CPU/GPU 对照、真实 Worker、原生控件与 Canvas 回退的银河开关、轨迹运动和暂停 |
 | `mobile-controls.cjs` | 控制面板或尺寸处理变更：4 组代表性布局，触控、短屏滚动、动态标题、重复 resize 与全屏不可用 |
-| `render-performance.cjs` | 渲染缓存/调度变更：GPU 提交、横拖时的天空尺寸与盘缘画质、Retina 播放时的内环连续性与锐度、渐进采样、诊断、预算与过滤回退；使用同名 HTML 检查页 |
-| `plunge-orbit-browser.cjs` | 绕行场景变更：GPU 内外视界、盘面演化与真实旅程操作 |
-| `grmhd3d-browser.cjs` | 三维渲染/加载变更：GPU 层数不足时仅请求清单、真实数据、演化、控件及解析屏幕与连接 ODE 对照；`--smoke` 仅运行渲染冒烟，不含完整屏幕与 UI 验收 |
+| `render-performance.cjs` | 渲染缓存/调度变更：GPU 提交、热盘光丝运动与辐射缓存复用、横拖时的天空尺寸与盘缘画质、类星体在两种仰角下从远景到直接追踪的开口宽度、余辉近景光环交接、Retina 播放时的内环连续性与锐度、渐进采样、诊断、预算与过滤回退；使用同名 HTML 检查页 |
+| `plunge-orbit-browser.cjs` | 绕行场景变更：GPU 内外视界、盘面演化、静止观察忽略隐藏方向与真实旅程操作 |
+| `grmhd3d-browser.cjs` | 三维渲染/加载变更：GPU 层数不足时仅请求清单、任一光线缓冲分配失败后的原地重试、真实数据、跨观察事件的残留像素检查、四档采样与同档缓存、演化、控件、解析屏幕与连接 ODE 对照，以及分段与连续积分对照；`--smoke` 仅运行渲染冒烟，不含完整屏幕与 UI 验收 |
 | `grmhd3d-sampling.cjs` | 采样器变更：实际 GLSL 的周期接缝、空间/时间插值与历史边界；无需 HTTP 服务 |
-| `preview.cjs` | Workers 静态资源、二进制传输、首页和嵌入策略。使用 [Wrangler 本地服务](../README.md#workers)，普通 HTTP 服务不能验证 `_headers` |
+| `preview.cjs` | Workers 静态资源、二进制传输、小尺寸封面请求、横竖屏构图与窄横屏图注边界、首页和嵌入策略。使用 [Wrangler 本地服务](../README.md#workers)，普通 HTTP 服务不能验证 `_headers` |
 
 启动 Wrangler 后，在仓库根目录另开终端运行下列检查。
 
@@ -51,8 +51,17 @@ PLAYWRIGHT_MODULE=/path/to/playwright node checks/preview.cjs http://127.0.0.1:1
 ## 昂贵的专项验收
 
 - `thermal-acceptance.cjs`：热盘域、边界和数值收敛；只需当前版本服务，不再重复运行性能测量。以更大参考域核验盘体亮度和背景透射，任何一项超过阈值都会保留报告并以失败退出。
-- `thermal-performance.cjs`：唯一的版本性能对比入口；需要当前与历史基线两个服务，固定光线预算、预热及交错采样。基线由使用者保存在 `verification/thermal/baseline/`，缺失时不能声称比较完成。
+- `thermal-performance.cjs` 需要当前与基线两个服务，固定光线预算，预热后交错采样。默认检查类星体的追踪、合成和缓存。添加 `--afterglow` 可对比余辉的桌面、高分屏、竖屏、仰角拖动与接近场景，两版均需包含余辉数据。每帧仅在合成后同步读回一个像素，报告整帧完成时间和额外边缘追踪次数。耗时包含读回开销，不代表单独的 GPU 追踪时间。
 - `grmhd3d-frames.py`、`grmhd3d-eos.py`、`grmhd3d-winding.py`：仅在上游补丁、原生求解器或数据生成变更时运行。分别验证法向场索引、EOS 失败路径和磁绕卷，依赖及命令见 [原生求解器说明](../tools/grmhd3d/README.md#verification--验证)。保留它们的独立物理参照和失败证据。
+
+在改动前将当前的 `dist/` 与 `checks/` 保存到 `verification/thermal/baseline/` 下，保留已有基线。除了上面的项目服务，还需从该目录启动第二个服务。以下命令分别在仓库根目录的两个终端中运行。
+
+```bash
+python3 -m http.server 18787 --bind 127.0.0.1 --directory verification/thermal/baseline
+PLAYWRIGHT_MODULE=/path/to/playwright node checks/thermal-performance.cjs http://127.0.0.1:18786 http://127.0.0.1:18787 --afterglow
+```
+
+余辉报告默认保存在 `verification/thermal/afterglow-interleaved.json`。可通过 `THERMAL_OUTPUT` 指定独立的报告目录。
 
 ## 精简原则
 

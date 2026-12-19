@@ -116,6 +116,23 @@ fs.mkdirSync(output,{recursive:true});
   await openGroup('camera-group');
   assert.equal(await page.locator('label[for="tilt"]').textContent(),'轨道倾角');
   assert.equal(await page.locator('#observer').getAttribute('aria-describedby'),'observer-help');
+  // Both paths into static observation must render the same picture even
+  // if a different direction is saved for the next orbital flight.
+  const staticFrame=async()=>{
+   await page.locator('#observer').selectOption('static');
+   assert.equal(await page.locator('#look-control').isVisible(),false);
+   await page.waitForFunction(()=>{const r=observationTools.get_observation.execute({}).render;return r.observerKind==='static'&&r.progressiveSamples===4&&r.diagnosticCurrent;});
+   return page.screenshot({animations:'disabled',style:'.control-shell {visibility:hidden}'});
+  };
+  const straight=await staticFrame();
+  await page.locator('#observer').selectOption('infall');
+  await page.locator('#look').selectOption('outward');
+  const fromOutward=await staticFrame();
+  assert.ok(straight.equals(fromOutward),'Hidden direction changed the static image');
+  await page.locator('#observer').selectOption('infall');
+  assert.equal(await page.locator('#look').inputValue(),'outward');
+  await page.locator('#look').selectOption('flight');
+  report.ui.push({case:'static framing ignores retained flight direction',passed:true});
   await page.locator('#fall').click();
   await page.waitForFunction(()=>observationTools.get_observation.execute({}).flight.r<79.95);
   observation=await observe();assert.equal(observation.falling,true);assert.ok(observation.flight.orbit>0);
