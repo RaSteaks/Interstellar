@@ -421,15 +421,13 @@
     }
     lastTime=now;
     try {
-      const surface=activeCanvas();
-      // A pending volume fence requests another frame when it completes.
-      // Coalesce resizes during that wait, including a return to the old size.
-      const resizing=surface.width!==size.width||surface.height!==size.height;
-      if(!resizing||!renderer.metrics?.volumeGpuBusy){
+      // The GPU renderer resizes its own buffer with the frame that fills it.
+      if(!renderer.physical){
+        const surface=activeCanvas();
         if(surface.width!==size.width)surface.width=size.width;
         if(surface.height!==size.height)surface.height=size.height;
-        renderer.draw(elapsed);
       }
+      renderer.draw(elapsed);
     }
     catch(error){
       // WebGL can lose the context during an allocation, before dispatching

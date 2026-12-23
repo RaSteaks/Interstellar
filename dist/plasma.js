@@ -109,8 +109,8 @@
     turbulence??=readTurbulence().catch(error=>{turbulence=null;throw error;});
     return turbulence;
   }
-  async function readSimulationMetadata(dataset) {
-    const metadataResponse=await fetch(dataBase+dataset+".json");
+  async function readSimulationMetadata(dataset,signal) {
+    const metadataResponse=await fetch(dataBase+dataset+".json",{signal});
     if(!metadataResponse.ok)throw new Error("GRMHD data request failed");
     const metadata=await metadataResponse.json();
     const dimensions=dataset==="grmhd3d"?3:2;
@@ -119,13 +119,13 @@
     if(dimensions===3&&(!Number.isFinite(metadata.observationStart)||metadata.observationStart<metadata.times[0]||metadata.observationStart>metadata.times[metadata.times.length-1]))throw new Error("Invalid GRMHD observation window");
     return metadata;
   }
-  async function readSimulationRecords(dataset,metadata) {
+  async function readSimulationRecords(dataset,metadata,signal) {
     if(!globalThis.DecompressionStream)throw new Error("This browser cannot decompress the GRMHD movie");
     // SubtleCrypto exists only in secure contexts; without this check a plain-http
     // preview fails with a TypeError that reads like a corrupt movie.
     if(!globalThis.crypto?.subtle)throw new Error("Checking the GRMHD movie hash needs a secure context (https or localhost)");
     const readBlock=async file=>{
-      const response=await fetch(dataBase+file);if(!response.ok)throw new Error("GRMHD data request failed");
+      const response=await fetch(dataBase+file,{signal});if(!response.ok)throw new Error("GRMHD data request failed");
       return new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
     };
     let buffer;
@@ -146,33 +146,115 @@
     if(digest!==metadata.sha256)throw new Error("GRMHD movie integrity mismatch");
     return {metadata,records:new Float32Array(buffer)};
   }
-  function readVolumeInWorker(metadata){
-    return new Promise((resolve,reject)=>{
-      // Decoding and converting a full 3D history must not block controls. This
-      // worker only prepares native-solver output; it is not a fluid solver.
-      const worker=new Worker(new URL("./grmhd3d-loader.js?v=0d9caea71d54",moduleUrl));
-      worker.onmessage=event=>{worker.terminate();if(event.data.error)reject(new Error(event.data.error));else resolve(event.data);};
-      worker.onerror=event=>{worker.terminate();reject(new Error(event.message||"3D GRMHD loader failed"));};
-      worker.postMessage({moduleUrl,metadata});
-    });
+  // Split interleaved snapshots without allocating a view for every cell.
+  // A volume worker transfers just these three GPU-ready arrays.
+  function simulationFields(records,metadata){
+    const velocity=velocityTexture(records,metadata);
+    const fluid=new Float32Array(velocity.length),magnetic=new Float32Array(velocity.length);
+    for(let from=0,to=0;from<records.length;from+=12,to+=4){
+      for(let c=0;c<4;c++){
+        fluid[to+c]=records[from+c];
+        magnetic[to+c]=records[from+8+c];
+      }
+    }
+    return [fluid,velocity,magnetic];
+  }
+  async function readVolume(metadata,signal){
+    if(!moduleUrl||typeof Worker!=="function"){
+      const data=await readSimulationRecords("grmhd3d",metadata,signal);
+      return {metadata,fields:simulationFields(data.records,metadata)};
+    }
+    const worker=new Worker(new URL("./grmhd3d-loader.js?v=d157243a11b0",moduleUrl));
+    let cancel;
+    try{
+      return await new Promise((resolve,reject)=>{
+        cancel=()=>reject(signal.reason);
+        signal.addEventListener("abort",cancel,{once:true});
+        worker.onmessage=event=>event.data.error?reject(new Error(event.data.error)):resolve(event.data);
+        worker.onerror=event=>reject(new Error(event.message||"3D GRMHD loader failed"));
+        worker.postMessage({moduleUrl,metadata});
+      });
+    }finally{
+      signal.removeEventListener("abort",cancel);
+      worker.terminate();
+    }
+  }
+  const sigmaMax=Object.freeze({grmhd:1,grmhd3d:50});
+  async function readRadioExposure(metadata,signal){
+    // A failed calibration must not prevent the verified history from loading.
+    // Check the source and the cut together before accepting any gain values.
+    try{
+      const url=new URL("./data/radio-exposure.json?v=3bff065e1d0e",moduleUrl||document.baseURI);
+      const response=await fetch(url,{signal});
+      if(!response.ok)return null;
+      const table=await response.json();
+      const axis=values=>Array.isArray(values)&&values.length>=2&&values.every((x,i)=>Number.isFinite(x)&&(!i||x>values[i-1]));
+      if(table.version!==1||table.provenance?.sha256Uncompressed!==metadata.sha256||
+         table.provenance.sigmaMaxInclusive!==sigmaMax.grmhd||table.unitsPerEV!==1024||
+         !axis(table.tiltDeg)||!axis(table.observationTimeM)||table.observationTimeM.at(-1)!==metadata.times.at(-1))return null;
+      const cells=table.tiltDeg.length*table.observationTimeM.length;
+      for(const scene of ["m87","sgrA","jet"]){
+        const series=table.log2GainQ?.[table.seriesByScene?.[scene]];
+        if(!Array.isArray(series)||series.length!==cells||!series.every(q=>Number.isInteger(q)&&q>=-32768&&q<=32767))return null;
+      }
+      return table;
+    }catch{
+      return null;
+    }
+  }
+  async function readRadioHistory(metadata,signal){
+    // Publish history and calibration together, even on a slow connection.
+    const [data,exposure]=await Promise.all([
+      readSimulationRecords("grmhd-torus",metadata,signal),readRadioExposure(metadata,signal)
+    ]);
+    return {...data,exposure};
+  }
+  function radioGain(table,scene,tilt,time){
+    // Both axes are irregular. Clamp in physical coordinates, then interpolate
+    // the stored logarithms, including the sign of the viewing angle.
+    const interval=(axis,value)=>{
+      const x=Math.max(axis[0],Math.min(axis.at(-1),value));
+      let i=0;
+      while(i<axis.length-2&&axis[i+1]<x)i++;
+      return [i,(x-axis[i])/(axis[i+1]-axis[i])];
+    };
+    const [row,v]=interval(table.tiltDeg,tilt),[column,u]=interval(table.observationTimeM,time);
+    const values=table.log2GainQ[table.seriesByScene[scene]],width=table.observationTimeM.length;
+    const index=row*width+column;
+    const at=i=>values[i]+u*(values[i+1]-values[i]);
+    return 2**(((1-v)*at(index)+v*at(index+width))/table.unitsPerEV);
+  }
+  // A renderer holds one reference from the manifest request through upload.
+  // The last release also cancels an unfinished fetch or decode.
+  function releaseSimulation(dataset){
+    const entry=cachedSimulations.get(dataset);
+    if(!entry||--entry.users>0)return;
+    cachedSimulations.delete(dataset);
+    entry.controller.abort();
   }
   async function loadSimulation(dataset="grmhd-torus",checkCapacity){
     if(!["grmhd-torus","grmhd3d"].includes(dataset))throw new Error("Unknown GRMHD dataset");
     let entry=cachedSimulations.get(dataset);
     if(!entry){
-      entry={metadata:readSimulationMetadata(dataset).catch(error=>{cachedSimulations.delete(dataset);throw error;}),data:null};
+      const controller=new AbortController();
+      entry={controller,users:0,metadata:readSimulationMetadata(dataset,controller.signal),data:null};
       cachedSimulations.set(dataset,entry);
     }
-    // Validate each consumer's GPU against the small manifest, even when a
-    // different context already loaded the same dataset. Only then share the
-    // large decode, velocity conversion and allocation across compatible users.
-    const metadata=await entry.metadata;
-    checkCapacity?.(metadata);
-    if(!entry.data){
-      const load=dataset==="grmhd3d"&&moduleUrl&&typeof Worker==="function"?readVolumeInWorker(metadata):readSimulationRecords(dataset,metadata);
-      entry.data=load.catch(error=>{cachedSimulations.delete(dataset);throw error;});
+    if(dataset==="grmhd3d")entry.users++;
+    const signal=entry.controller.signal;
+    try{
+      // Capacity belongs to the consumer's GL context, even on a cache hit.
+      const metadata=await entry.metadata;
+      signal.throwIfAborted();
+      checkCapacity?.(metadata);
+      entry.data??=dataset==="grmhd3d"?readVolume(metadata,signal):readRadioHistory(metadata,signal);
+      return await entry.data;
+    }catch(error){
+      // The small 2D history stays cached on success. Volume users release
+      // their own reference on every exit, including capacity failures.
+      if(dataset!=="grmhd3d"&&cachedSimulations.get(dataset)===entry)cachedSimulations.delete(dataset);
+      throw error;
     }
-    return entry.data;
   }
   const glsl=`
     float plasmaPlanck(float nu,float t){
@@ -245,5 +327,5 @@
       rho=vec3(rq,0.,rv);return j;
     }
   `;
-  globalThis.BlackHolePlasma=Object.freeze({besselK,besselTable,velocityTexture,thermalCoefficients,attenuation,multiply,identity,loadSimulation,loadTurbulence,readSimulationRecords,glsl});
+  globalThis.BlackHolePlasma=Object.freeze({besselK,besselTable,velocityTexture,thermalCoefficients,attenuation,multiply,identity,sigmaMax,radioGain,loadSimulation,releaseSimulation,simulationFields,loadTurbulence,readSimulationRecords,glsl});
 })();

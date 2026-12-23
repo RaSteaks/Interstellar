@@ -138,13 +138,16 @@ const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output
    report[scene+'Turn']=turn;console.log('GPU PASS turn reuse',scene,turn.differing,turn.maximum,turn.moved);
   }
   const temporal=await gpu.evaluate(async()=>{
-   await runPhysicalCase({scene:'m87',density:4096});const engine=currentEngine,first=engine.readback(),build=engine.metrics.geodesicBuilds;
+   await runPhysicalCase({scene:'m87',density:4096});const engine=currentEngine,first=engine.readback(),build=engine.metrics.geodesicBuilds,initialGain=engine.metrics.displayGain;
    caseState.time=4;engine.draw({width:640,height:400,scale:400*.028},0);const later=engine.readback();let difference=0;
    for(let i=0;i<first.radiance.length;i++)difference+=Math.abs(first.radiance[i]-later.radiance[i]);
    const before=engine.metrics.geodesicBuilds;caseState.exposure=2;engine.draw({width:640,height:400,scale:400*.028},0);const same=engine.readback();let changed=0;
    for(let i=0;i<same.radiance.length;i++)if(same.radiance[i]!==later.radiance[i])changed++;
-   return {difference,changed,build,before,after:engine.metrics.geodesicBuilds};
+   const after=engine.metrics.geodesicBuilds,pausedGain=engine.metrics.displayGain;
+   caseState.paused=false;engine.draw({width:640,height:400,scale:400*.028},0);
+   return {difference,changed,build,before,after,initialGain,pausedGain,playingGain:engine.metrics.displayGain};
   });
+  assert.ok(temporal.pausedGain>0&&temporal.pausedGain!==temporal.initialGain);assert.equal(temporal.pausedGain,temporal.playingGain);
   assert.ok(temporal.difference>1);assert.equal(temporal.changed,0);assert.equal(temporal.before,temporal.after);report.temporal=temporal;
   const continuation=await gpu.evaluate(async()=>{
    const snapshots=[],errors=[];

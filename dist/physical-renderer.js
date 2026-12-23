@@ -15,7 +15,7 @@
     const DRIFT_RETRACE_PIXELS=12;
     // Discrete sampling levels avoid reallocating float targets for every small
     // timing fluctuation. GPU work, rather than monitor refresh, owns the budget.
-    const BUDGET_SCALES=[.125,.1875,.25,.375,.5,.625,.75,1],DIAGNOSTIC_INTERVAL=250;
+    const FRAME_TARGET=36,COST_RATIO=1.35,DIAGNOSTIC_INTERVAL=250,STOKES_BAND=64000;
     // Outside this radius the visible afterglow ring is reconstructed entirely
     // on the output grid. Start sampling its physical edge before the blend.
     const FULL_PORTRAIT_DISTANCE=44;
@@ -179,7 +179,7 @@
       uniform bool uResidualDisk;
       uniform highp sampler3D uTurbulence;
       uniform int uFlow,uBand,uPolarization,uMaxSteps,uFrameCount,uHotspot,uSkyEnabled,uDiskStructure,uAzimuthalCount,uPlaneTransport;
-      uniform float uRadialCount,uPolarCount,uPolarMinimum,uPolarSpan,uPhiMinimum,uGasGamma,uAtmosMinimum,uAtmosCoefficient,uAtmosPower;
+      uniform float uRadialCount,uPolarCount,uPolarMinimum,uPolarSpan,uPhiMinimum,uGasGamma,uSigmaMax,uAtmosMinimum,uAtmosCoefficient,uAtmosPower;
       uniform sampler2D uDisk,uSpectrum,uBessel,uTheta;
       uniform sampler2D uCoarseImage,uCoarseDiagnostic,uCoarseSky;uniform int uRefine,uDeferSky;uniform float uEdgeFloor;uniform vec2 uFineTexel;
       uniform float uRimPhase;
@@ -446,7 +446,7 @@
           vec4 f=fluidSample(uFluid,uv,time,phi);float density=exp(f.x),internal=exp(f.y),bsq=max(1e-30,f.z);
           // Suppress numerical atmosphere and unresolved, highly magnetized
           // funnel cells. The emitting jet sheath remains actual evolved fluid.
-          if(density<1.5*max(uAtmosMinimum,uAtmosCoefficient*pow(r,uAtmosPower))||bsq/density>50.)return;
+          if(density<1.5*max(uAtmosMinimum,uAtmosCoefficient*pow(r,uAtmosPower))||bsq/density>uSigmaMax)return;
           ne=density*uDensityUnit/1.67262192369e-24;
           float beta=2.*(uGasGamma-1.)*internal/bsq,ratio=(1.+uElectronRatio*beta*beta)/(1.+beta*beta);
           t=(uGasGamma-1.)*internal/density*1.0888198e13/(1.+ratio);
@@ -1490,7 +1490,15 @@
     const quad=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,quad);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]),gl.STATIC_DRAW);resources.push(()=>gl.deleteBuffer(quad));
     gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
     const textures=new Set();
-    function texture(width,height,data=null,depth=0,format=gl.RGBA32F){const t=gl.createTexture(),target=depth?gl.TEXTURE_2D_ARRAY:gl.TEXTURE_2D,linear=floatLinear||format===gl.RGBA16F?gl.LINEAR:gl.NEAREST;gl.bindTexture(target,t);gl.texParameteri(target,gl.TEXTURE_MIN_FILTER,linear);gl.texParameteri(target,gl.TEXTURE_MAG_FILTER,linear);gl.texParameteri(target,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(target,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);if(depth)gl.texImage3D(target,0,gl.RGBA32F,width,height,depth,0,gl.RGBA,gl.FLOAT,data);else gl.texImage2D(target,0,format,width,height,0,gl.RGBA,gl.FLOAT,data);textures.add(t);metrics.registeredTextures=textures.size;return t;}
+    function texture(width,height,data=null,depth=0,format=gl.RGBA32F){
+      const t=gl.createTexture(),target=depth?gl.TEXTURE_2D_ARRAY:gl.TEXTURE_2D,linear=floatLinear||format===gl.RGBA16F?gl.LINEAR:gl.NEAREST;
+      gl.bindTexture(target,t);gl.texParameteri(target,gl.TEXTURE_MIN_FILTER,linear);gl.texParameteri(target,gl.TEXTURE_MAG_FILTER,linear);
+      gl.texParameteri(target,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(target,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      if(!depth)gl.texImage2D(target,0,format,width,height,0,gl.RGBA,gl.FLOAT,data);
+      else if(data)gl.texImage3D(target,0,format,width,height,depth,0,gl.RGBA,gl.FLOAT,data);
+      else gl.texStorage3D(target,1,format,width,height,depth);
+      textures.add(t);metrics.registeredTextures=textures.size;return t;
+    }
     // A complete 1-texel volume keeps the shared shader valid on all
     // scenes, including before the first verified turbulence data arrives.
     const turbulenceTexture=gl.createTexture();
@@ -1511,10 +1519,13 @@
     let cachedModel=null,modelKey="",cachedCamera=null,cameraKey="",driftStep=1e-4,simulationKey="",simulationSerial=0;
     const profileCache=new Map(),spectrumCache=new Map(),gpuJobs=[];
     let glowLevels=[],accumulationTargets=[],accumulationIndex=0,displayKey="",glowKey="",progressiveKey="",progressiveSamples=0;
-    let skyTargets={},skyKey="",skyDeferred=false,skyLit=false,traceJitter=[0,0],skyNoiseTexture=null,skyInteractiveMs=null,traceYaw=0,skyTurn=0;
+    let skyTargets={},skyKey="",skyDeferred=false,skyLit=false,traceJitter=[0,0],skyNoiseTexture=null,traceYaw=0,skyTurn=0;
     let skyCameraExtent,skyKillingEnergy,visibleSkySpectrum,contextBasis,traceLens;
-    let refineTarget=null,refineValid=false,taaTargets=[],taaIndex=0,taaValid=false,taaFrame=0,volumeFrame=null;
-    let diagnosticRequested=false,diagnosticTimer=0,lastDiagnosticAt=-Infinity,budgetLevel=BUDGET_SCALES.length-1,gpuBudgetMs=null,gpuBudgetAt=0,gpuBudgetSamples=0,budgetSamplesUsed=0,budgetRegime="";
+    let refineTarget=null,refineValid=false,taaTargets=[],taaIndex=0,taaValid=false,taaFrame=0;
+    let band=null,bandFence=null,bandSubmitted=0,traceGain=1;
+    let diagnosticRequested=false,diagnosticTimer=0,lastDiagnosticAt=-Infinity,budgetLevel=0,budget=null;
+    const frames=[];
+    let frameWaiting=false,lastDone=0;
     // Scientific oracles keep their deterministic center ray unless they opt
     // into the separate display-sampling checks. Four symmetric rays have zero
     // mean camera offset; no moving observation event is accumulated.
@@ -1528,13 +1539,13 @@
     // readback stays the complete single-ray result unless a check opts in.
     const deferSky=verification.deferSky===true||Object.keys(verification).length===0;
     const volumeBackpressure=Object.keys(verification).length===0||verification.volumeBackpressure===true;
-    Object.assign(metrics,{refineBuilds:0,liveRefineBuilds:0,refineWidth:0,refineHeight:0,taaFrames:0,composites:0,glowBuilds:0,diagnosticReadbacks:0,progressiveSamples:0,progressiveTarget:1,progressiveRaySamples:0,skyBuilds:0,skyDeferred:false,skyLit:false,skyTurn:0,turnReuses:0,budgetLevel,budgetTimingSource:"pending"});
+    Object.assign(metrics,{refineBuilds:0,liveRefineBuilds:0,refineWidth:0,refineHeight:0,taaFrames:0,composites:0,glowBuilds:0,diagnosticReadbacks:0,progressiveSamples:0,progressiveTarget:1,progressiveRaySamples:0,skyBuilds:0,skyDeferred:false,skyLit:false,skyTurn:0,turnReuses:0,budgetLevel,budgetTimingSource:"pending",framesInFlight:0});
     metrics.timingSource=gpuTimer?"gpu-query-pending":"cpu-submission";metrics.traceTimingSource=metrics.timingSource;metrics.compositeTimingSource=metrics.timingSource;metrics.endToEndTimingSource="cpu-submission";metrics.timingSamples=[];metrics.renderVersion=0;metrics.diagnosticPending=false;metrics.modelBuilds=0;metrics.profileBuilds=0;metrics.observerBuilds=0;metrics.spectrumBuilds=0;
     // The optional verification argument is local to a test renderer. Product
     // configuration never gains accuracy, camera, emissivity or oracle switches.
     const verificationKey=JSON.stringify(verification);
     function boundedCache(cache,key,value){cache.delete(key);cache.set(key,value);if(cache.size>8)cache.delete(cache.keys().next().value);return value;}
-    function invalidateFluidFrameCache(){fluidFrameCacheDirty=true;}
+    function invalidateFluidFrameCache(){fluidFrameCacheDirty=true;band=null;}
     function sceneModel(){
       const key=[state.scene,state.model,state.spin,state.charge,verificationKey].join(":");
       if(key!==modelKey){
@@ -1580,12 +1591,66 @@
       // A paused image may already have finished refining the smooth base.
       // Invalidate that image only if this source is still being viewed.
       if(A.scenes[state.scene].diskTemperature){
-        geometryKey="";taaValid=false;onNeedsFrame();
+        geometryKey="";band=null;taaValid=false;onNeedsFrame();
       }
+    }
+    let releaseTimer=0,cancelUpload=null;
+    function releaseVolume(){
+      clearTimeout(releaseTimer);releaseTimer=0;
+      if(simulationKey!=="grmhd3d")return;
+      simulationSerial++;
+      if(loading)P.releaseSimulation(simulationKey);
+      cancelUpload?.();cancelUpload=null;
+      simulationKey="";profileKey="";loading=null;simulation=null;historyFrameCount=0;fluidLayerCount=1;
+      discardFluidTextures();fluidFrameCacheDirty=true;
+      metrics.dataStatus="idle";metrics.dataError=null;metrics.continuationStatus="idle";
+      metrics.grmhdResolution=null;metrics.grmhdFrames=0;metrics.nativeDiagnostics=null;
+      metrics.solverTextureBytes=metrics.solverCpuCacheBytes=metrics.historyCpuBytes=metrics.solverMemoryBytes=metrics.totalDataMemoryBytes=0;
+    }
+    function updateVolumeLifetime(flow){
+      if(simulationKey!=="grmhd3d")return;
+      if(flow==="grmhd3d"){clearTimeout(releaseTimer);releaseTimer=0;return;}
+      // A quick comparison can reuse a finished volume. A different history
+      // needs the same sampler slots, and partial uploads are never reusable.
+      if(!simulation||flow==="grmhd"){releaseVolume();return;}
+      if(!releaseTimer)releaseTimer=setTimeout(releaseVolume,verification.volumeGraceMs??15000);
+    }
+    function checkUpload(){
+      const error=gl.getError();
+      if(error!==gl.NO_ERROR)throw new Error(`GPU 无法容纳该三维历史（WebGL ${error}）`);
+    }
+    async function uploadVolume(fields,metadata){
+      const [nr,nt,np]=metadata.resolution,frames=metadata.times.length;
+      gl.activeTexture(gl.TEXTURE0);
+      for(let i=0;i<fields.length;i++){
+        fluidTextures[i]=texture(nt,nr,null,np*frames);
+        checkUpload();
+      }
+      // Yield between snapshots. Cancellation also resolves the pending
+      // wait on hidden pages, where animation callbacks may never fire.
+      for(let frame=0;frame<frames;frame++){
+        const proceed=await new Promise(resolve=>{
+          const id=requestAnimationFrame(()=>resolve(true));
+          cancelUpload=()=>{cancelAnimationFrame(id);resolve(false);};
+        });
+        if(!proceed)return false;
+        cancelUpload=null;
+        gl.activeTexture(gl.TEXTURE0);
+        const offset=frame*np;
+        for(let i=0;i<fields.length;i++){
+          gl.bindTexture(gl.TEXTURE_2D_ARRAY,fluidTextures[i]);
+          gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,offset,nt,nr,np,gl.RGBA,gl.FLOAT,fields[i],offset*nr*nt*RGBA_COMPONENTS);
+        }
+        checkUpload();
+      }
+      return true;
     }
     function requestSimulation(m){
       const dataset=m.dataset||"grmhd-torus";
-      if(loading&&simulationKey===dataset){if(simulation)onDatasetReady?.(dataset,simulation.metadata);return loading;}
+      if(simulationKey===dataset&&(simulation||loading)){
+        if(simulation)onDatasetReady?.(dataset,simulation.metadata);
+        return;
+      }
       const serial=++simulationSerial;simulationKey=dataset;simulation=null;continuation?.destroy();continuation=null;
       discardFluidTextures();historyFrameCount=0;fluidLayerCount=1;dynamicFrames.clear();invalidateFluidFrameCache();
       metrics.dataStatus="loading";metrics.dataError=null;metrics.grmhdResolution=null;metrics.grmhdFrames=0;metrics.nativeDiagnostics=null;metrics.continuationStatus="loading";onStatus?.(dataset==="grmhd3d"?"正在校验和载入原生三维 GRMHD 快照…":"正在载入热流历史与持续求解器。");
@@ -1599,29 +1664,26 @@
           throw new Error(metrics.dataError);
         }
         if(metadata.spin!==m.spin||metadata.charge!==m.charge)throw new Error("GRMHD dataset and selected metric disagree");
-      }).then(data=>{
+      }).then(async data=>{
         if(disposed||serial!==simulationSerial)return;
-        const {records,metadata}=data,n=records.length/RECORD_COMPONENTS,nextHistoryFrameCount=metadata.times.length;
-        const nr=metadata.resolution[0],nt=metadata.resolution[1],np=metadata.resolution[2]??1,cells=nr*nt,cacheSlots=np>1?0:MAX_DYNAMIC_SLOTS,nextFluidLayerCount=(nextHistoryFrameCount+cacheSlots)*np;
-        if(n!==cells*np*nextHistoryFrameCount)throw new Error("GRMHD history has an unexpected record count");
-        // Only compile the point path after a native history has passed the
-        // capacity and integrity checks. Other scenes never pay for it.
-        if(m.flow==="grmhd3d"&&!volumeProgram)prepareVolumeProgram();
-        simulation=data;historyFrameCount=nextHistoryFrameCount;fluidLayerCount=nextFluidLayerCount;
-        metrics.solverTextureBytes=3*cells*fluidLayerCount*RGBA_COMPONENTS*Float32Array.BYTES_PER_ELEMENT;metrics.solverCpuCacheBytes=cacheSlots*cells*RECORD_COMPONENTS*Float32Array.BYTES_PER_ELEMENT;metrics.historyCpuBytes=records.byteLength+(data.velocities?.byteLength??0);metrics.solverMemoryBytes=metrics.solverTextureBytes+metrics.solverCpuCacheBytes;metrics.totalDataMemoryBytes=metrics.solverMemoryBytes+metrics.historyCpuBytes;
-        fluidTextures=Array.from({length:3},(_,field)=>{
-          const packed=field===1?(data.velocities||P.velocityTexture(records,metadata)):new Float32Array(n*RGBA_COMPONENTS);
-          // Each history cell interleaves three RGBA fields. Copy the two
-          // raw fields without creating millions of temporary subarray views.
-          if(field!==1){
-            for(let from=field*RGBA_COMPONENTS,to=0;from<records.length;from+=RECORD_COMPONENTS,to+=RGBA_COMPONENTS){
-              for(let c=0;c<RGBA_COMPONENTS;c++)packed[to+c]=records[from+c];
-            }
-          }
-          const layers=cacheSlots?new Float32Array(cells*fluidLayerCount*RGBA_COMPONENTS):packed;if(cacheSlots)layers.set(packed);
-          return texture(nt,nr,layers,fluidLayerCount);
-        });
-        const uploadError=gl.getError();if(uploadError!==gl.NO_ERROR)throw new Error(`GPU 无法容纳该三维历史（WebGL ${uploadError}）`);
+        const {metadata,records}=data,[nr,nt,np=1]=metadata.resolution;
+        const cells=nr*nt,cacheSlots=np>1?0:MAX_DYNAMIC_SLOTS,frames=metadata.times.length;
+        const fields=data.fields??P.simulationFields(records,metadata);
+        if(fields.some(field=>field.length!==cells*np*frames*RGBA_COMPONENTS))throw new Error("GRMHD history has an unexpected record count");
+        if(np>1){
+          // Only compile and allocate after capacity and integrity checks.
+          if(!volumeProgram)prepareVolumeProgram();
+          if(!await uploadVolume(fields,metadata))return;
+          P.releaseSimulation(dataset);
+        }else{
+          fluidTextures=fields.map(field=>{
+            const layers=new Float32Array(cells*(frames+cacheSlots)*RGBA_COMPONENTS);
+            layers.set(field);return texture(nt,nr,layers,frames+cacheSlots);
+          });
+          checkUpload();
+        }
+        loading=null;simulation={metadata,exposure:data.exposure};historyFrameCount=frames;fluidLayerCount=(frames+cacheSlots)*np;
+        metrics.solverTextureBytes=3*cells*fluidLayerCount*RGBA_COMPONENTS*Float32Array.BYTES_PER_ELEMENT;metrics.solverCpuCacheBytes=cacheSlots*cells*RECORD_COMPONENTS*Float32Array.BYTES_PER_ELEMENT;metrics.historyCpuBytes=records?.byteLength??0;metrics.solverMemoryBytes=metrics.solverTextureBytes+metrics.solverCpuCacheBytes;metrics.totalDataMemoryBytes=metrics.solverMemoryBytes+metrics.historyCpuBytes;
         metrics.dataStatus="ready";metrics.grmhdResolution=metadata.resolution;metrics.grmhdFrames=metadata.times.length;metrics.grmhdSpin=metadata.spin;metrics.historyEndTime=metadata.times[metadata.times.length-1];metrics.latestSimulationTime=metrics.historyEndTime;metrics.solverProgressTime=metrics.historyEndTime;metrics.cacheSlots=cacheSlots;metrics.nativeDiagnostics=np>1?{maxDivB:metadata.maxDivB,maxVelocityNormError:metadata.maxVelocityNormError,frameDiagnostics:metadata.frameDiagnostics}:null;
         dynamicFrames.clear();invalidateFluidFrameCache();geometryKey="";profileKey="";
         if(np>1){metrics.continuationStatus="finite-3d";metrics.continuationFallback=false;onDatasetReady?.(dataset,metadata);onStatus?.("全局三维 GRMHD 快照已载入；后续演化由独立求解器计算。");onNeedsFrame();return;}
@@ -1634,7 +1696,7 @@
             wasmUrl:"./solver/grmhd-runtime.wasm?v=595230cc66eb",
             checkpointUrl:"./data/grmhd-torus.checkpoint.bin.gz?v=cca0365c3cb7",
             checkpointSpec:{sha256:checkpoint?.sha256,time:checkpoint?.time,stateCount:checkpoint?.stateCount,boundaryRows:checkpoint?.boundaryRows,boundaryWidth:checkpoint?.boundaryWidth,cells:metadata.resolution?.[0]*metadata.resolution?.[1],components:metadata.components?.length},
-            onReady:info=>{metrics.continuationStatus="ready";metrics.solverProgressTime=Math.max(metrics.solverProgressTime,info.time);metrics.solverDiagnosticNames=info.diagnosticNames||[];onStatus?.("热流检查点已恢复；播放会在后台分批推进。");onNeedsFrame();},
+            onReady:info=>{metrics.continuationStatus="ready";metrics.solverProgressTime=Math.max(metrics.solverProgressTime,info.time);metrics.solverDiagnosticNames=info.diagnosticNames||[];if(A.scenes[state.scene].flow==="grmhd")onStatus?.("热流检查点已恢复；播放会在后台分批推进。");onNeedsFrame();},
             onProgress:info=>{metrics.continuationStatus=info.status;metrics.solverProgressTime=Math.max(metrics.solverProgressTime,info.latestTime||info.simulationTime||metrics.solverProgressTime);metrics.solverStepRate=info.stepRate||0;metrics.pendingSnapshots=info.pendingSnapshots||0;onNeedsFrame();},
             onSnapshot:entry=>{if(!uploadDynamicSnapshot(entry))return;metrics.solverDiagnostics=entry.diagnostics;metrics.latestSimulationTime=Math.max(metrics.latestSimulationTime,entry.time);onNeedsFrame();},
             onError:error=>{metrics.continuationStatus=error.kind==="load"?"unavailable":"failed";metrics.continuationError=error.message;metrics.continuationFallback=true;onStatus?.(error.kind==="load"?"持续求解器未能加载，已回退到有限片段播放。":"持续求解器停止，保留最后有效画面并回退到有限片段。");onNeedsFrame();}
@@ -1644,17 +1706,22 @@
         } else {
           metrics.continuationStatus="unavailable";metrics.continuationFallback=true;onStatus?.("当前浏览器不支持持续求解，已回退到有限片段播放。");
         }
-        onStatus?.("热流历史已载入；播放可继续生成 t>800 的状态。");onNeedsFrame();
-      }).catch(error=>{if(disposed||serial!==simulationSerial)return;loading=null;simulation=null;discardFluidTextures();historyFrameCount=0;fluidLayerCount=1;dynamicFrames.clear();invalidateFluidFrameCache();metrics.dataStatus="error";metrics.dataError??="GRMHD 历史未能载入，请选择热盘场景或刷新重试。";metrics.continuationStatus="unavailable";onStatus?.(metrics.dataError);console.error("GRMHD history unavailable",error);onNeedsFrame();});return loading;
+        if(A.scenes[state.scene].flow==="grmhd")onStatus?.("热流历史已载入；播放可继续生成 t>800 的状态。");
+        onNeedsFrame();
+      }).catch(error=>{
+        if(disposed||serial!==simulationSerial)return;
+        if(loading&&dataset==="grmhd3d")P.releaseSimulation(dataset);
+        loading=null;simulation=null;discardFluidTextures();historyFrameCount=0;fluidLayerCount=1;dynamicFrames.clear();invalidateFluidFrameCache();
+        metrics.dataStatus="error";metrics.dataError??="GRMHD 历史未能载入，请选择热盘场景或刷新重试。";
+        metrics.continuationStatus="unavailable";onStatus?.(metrics.dataError);console.error("GRMHD history unavailable",error);onNeedsFrame();
+      });
     }
     function upload(t,width,data){gl.bindTexture(gl.TEXTURE_2D,t);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,width,1,gl.RGBA,gl.FLOAT,data);}
     function uploadLayer(t,layer,data){gl.bindTexture(gl.TEXTURE_2D_ARRAY,t);gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,layer,HISTORY_WIDTH,HISTORY_WIDTH,1,gl.RGBA,gl.FLOAT,data);}
     function uploadDynamicSnapshot(entry){
       if(!simulation||entry.records.length!==HISTORY_CELLS*RECORD_COMPONENTS)return false;
-      const layer=historyFrameCount+(entry.slot%MAX_DYNAMIC_SLOTS),records=entry.records,fluid=new Float32Array(HISTORY_CELLS*RGBA_COMPONENTS),velocity=P.velocityTexture(records,simulation.metadata),magnetic=new Float32Array(HISTORY_CELLS*RGBA_COMPONENTS);
-      // Worker snapshots stay interleaved by cell; gather each RGBA field just
-      // as the historical upload does instead of slicing the first 4096 cells.
-      for(let i=0;i<HISTORY_CELLS;i++){const offset=i*RECORD_COMPONENTS;fluid.set(records.subarray(offset,offset+RGBA_COMPONENTS),i*RGBA_COMPONENTS);magnetic.set(records.subarray(offset+2*RGBA_COMPONENTS,offset+3*RGBA_COMPONENTS),i*RGBA_COMPONENTS);}
+      const layer=historyFrameCount+(entry.slot%MAX_DYNAMIC_SLOTS);
+      const [fluid,velocity,magnetic]=P.simulationFields(entry.records,simulation.metadata);
       uploadLayer(fluidTextures[0],layer,fluid);uploadLayer(fluidTextures[1],layer,velocity);uploadLayer(fluidTextures[2],layer,magnetic);
       dynamicFrames.set(entry.slot%MAX_DYNAMIC_SLOTS,{...entry,layer});if(dynamicFrames.size>MAX_DYNAMIC_SLOTS)dynamicFrames.delete(dynamicFrames.keys().next().value);invalidateFluidFrameCache();geometryKey="";return true;
     }
@@ -1770,7 +1837,7 @@
       gl.uniform2fv(p.u.uCameraExtent,skyCameraExtent);gl.uniform4fv(p.u.uKillingEnergy,skyKillingEnergy);
       if(p.u.uStarScale!=null)gl.uniform1f(p.u.uStarScale,sceneModel().starScale??.32);
       gl.uniform2f(p.u.uOffset,refineValid?0:offset[0]/target.width,refineValid?0:offset[1]/target.height);gl.uniform2f(p.u.uTurn,Math.cos(skyTurn),Math.sin(skyTurn));gl.uniform1f(p.u.uFootprint,verification.starFootprint===false?0:1);
-      const query=startTiming();gl.drawArrays(gl.TRIANGLES,0,6);finishTiming(query,"sky",performance.now()-started,{interactive:!quality,regime:budgetRegime});skyKey=key;metrics.skyBuilds++;metrics.skyWidth=width;metrics.skyHeight=height;return sky.images[0];
+      const query=startTiming();gl.drawArrays(gl.TRIANGLES,0,6);finishTiming(query,"sky",performance.now()-started);skyKey=key;metrics.skyBuilds++;metrics.skyWidth=width;metrics.skyHeight=height;return sky.images[0];
     }
     // Eight balanced strata cover both axes without a biased mean offset.
     const phases=[[1,-3],[-1,3],[5,1],[-3,-5],[-5,5],[-7,-1],[3,7],[7,-7]].map(pair=>pair.map(v=>v/16));
@@ -1799,7 +1866,8 @@
       if(scale<1.2){refineValid=false;return;}
       const cap=model.flow==="grmhd3d"?128000:4.2e6;
       const area=target.width*target.height*scale*scale,limit=scale*Math.min(1,Math.sqrt(cap/area));
-      render(size,quality,target,[0,0],{width:Math.round(target.width*limit),height:Math.round(target.height*limit)});
+      const fine={width:Math.round(target.width*limit),height:Math.round(target.height*limit)};
+      if(!render(size,quality,target,[0,0],fine))return;
       refineValid=true;displayKey="";glowKey="";skyKey="";
     }
     // Halo profile: weight of each pyramid level, finest first. Level k has
@@ -1853,26 +1921,38 @@
       metrics.unfinishedRays=unfinished;metrics.invalidRays=invalid;// Keep the original diagnostic frame/time fields beside the buffer version.
       metrics.diagnosticFrame=frame;metrics.diagnosticVersion=version;metrics.diagnosticTime=time;metrics.diagnosticCurrent=version===renderVersion;
     }
-    // One fence serves both the queue limit and completed-frame timing.
-    // Poll it at frame entry as well as on the timer so a just-finished
-    // frame need not wait another display refresh for the next 8 ms tick.
-    function finishVolumeFrame(now){
-      const status=gl.clientWaitSync(volumeFrame.fence,0,0);
-      if(status===gl.TIMEOUT_EXPIRED)return false;
-      if(status!==gl.WAIT_FAILED&&!verification.disableTimers&&volumeFrame.version===renderVersion){
-        timing("endToEnd",now-volumeFrame.start,"gpu-fence-wall-upper-bound",volumeFrame.version,volumeFrame.frame);
+    // Keep frame fences in submission order, independent of the bounded
+    // diagnostic query history. One poll can observe several completions:
+    // count that interval once and discard it if it spans different grids.
+    function finishFrames(now){
+      const first=frames[0];
+      let count=0,valid=true;
+      while(frames.length){
+        const job=frames[0],status=gl.clientWaitSync(job.fence,0,0);
+        if(status===gl.TIMEOUT_EXPIRED)break;
+        if(status===gl.WAIT_FAILED||job.samples!==first.samples)valid=false;
+        if(status!==gl.WAIT_FAILED&&!verification.disableTimers&&job.version===renderVersion){
+          timing("endToEnd",now-job.start,"gpu-fence-wall-upper-bound",job.version,job.frame);
+        }
+        deleteJob(job);frames.shift();count++;
       }
-      deleteJob(volumeFrame);volumeFrame=null;metrics.volumeGpuBusy=false;
-      return true;
+      if(!count)return;
+      const busy=(now-Math.max(lastDone,first.start))/count;
+      lastDone=now;
+      if(valid&&first.samples&&first.samples===budget?.samples&&!document.hidden&&busy>0&&now-first.start<1000){
+        budget.samples.push(busy);budget.lastSignal=now;
+        metrics.busyMs=busy;metrics.budgetTimingSource="fence-busy";
+      }
+      const wake=frameWaiting||metrics.volumeGpuBusy;
+      metrics.framesInFlight=frames.length;metrics.volumeGpuBusy=frames.some(job=>job.volume);
+      frameWaiting=false;
+      if(wake&&!document.hidden)onNeedsFrame();
     }
     function pollGpuJobs(){
       gpuPollTimer=0;if(disposed)return;const now=performance.now(),disjoint=gpuTimer&&gl.getParameter(gpuTimer.GPU_DISJOINT_EXT);let diagnosticFinished=false;
-      if(volumeFrame&&finishVolumeFrame(now))onNeedsFrame();
-      // A disjoint event invalidates the controller's previous GPU estimate as
-      // well as new queries. Recover via the named wall-time fallback meanwhile.
-      if(disjoint){gpuBudgetMs=null;gpuBudgetSamples=0;budgetSamplesUsed=0;}
+      finishFrames(now);
       for(let i=gpuJobs.length-1;i>=0;i--){
-        const job=gpuJobs[i],stale=job.version!==renderVersion;let ready;
+        const job=gpuJobs[i];let ready;
         // Old timing queries remain useful under GPU backlog. Only image
         // diagnostics are version-specific; wait for their fence before reuse.
         if(job.query)ready=disjoint||gl.getQueryParameter(job.query,gl.QUERY_RESULT_AVAILABLE);
@@ -1883,25 +1963,19 @@
         if(!job.failed){
           if(job.query){
             const ms=disjoint?job.cpu:gl.getQueryParameter(job.query,gl.QUERY_RESULT)/1e6;timing(job.kind,ms,disjoint?"cpu-submission-disjoint":"gpu-query",job.version,job.frame);
-            if(!disjoint&&job.kind==="trace"&&job.interactive&&job.regime===budgetRegime&&job.frame>=frameCounter-60){
-              const perRay=ms/job.rays;gpuBudgetMs=gpuBudgetMs===null?perRay:.8*gpuBudgetMs+.2*perRay;gpuBudgetSamples++;gpuBudgetAt=now;
-            }
-            // Only interactive sky passes of the current regime predict the cost
-            // of the next drag frame; settled full-resolution passes do not.
-            if(!disjoint&&job.kind==="sky"&&job.interactive&&job.regime===budgetRegime&&job.frame>=frameCounter-60)skyInteractiveMs=skyInteractiveMs===null?ms:.8*skyInteractiveMs+.2*ms;
           }else if(job.kind==="diagnostic"){
             // Moving frames may finish after the observation advances. Publish
             // their provenance with diagnosticCurrent=false rather than starving
             // slow devices of every sampled diagnostic; settling still reads exactly.
             const data=new Float32Array(job.length);gl.bindBuffer(gl.PIXEL_PACK_BUFFER,job.buffer);gl.getBufferSubData(gl.PIXEL_PACK_BUFFER,0,data);gl.bindBuffer(gl.PIXEL_PACK_BUFFER,null);diagnosticMetrics(data,job.version,job.time,job.frame);
-          }else if(!stale&&job.kind==="endToEnd")timing("endToEnd",now-job.start,"gpu-fence-wall-upper-bound",job.version,job.frame);
+          }
         }
         if(job.kind==="diagnostic")diagnosticFinished=true;
         deleteJob(job);gpuJobs.splice(i,1);
       }
       metrics.diagnosticPending=gpuJobs.some(job=>job.kind==="diagnostic"&&job.version===renderVersion);
       if(diagnosticFinished&&diagnosticRequested&&!document.hidden)onNeedsFrame();
-      if(gpuJobs.length||volumeFrame)gpuPollTimer=setTimeout(pollGpuJobs,8);
+      if(gpuJobs.length||frames.length)gpuPollTimer=setTimeout(pollGpuJobs,4);
     }
     function enqueueJob(job){
       gpuJobs.push(job);if(gpuJobs.length>24){
@@ -1910,11 +1984,11 @@
         let index=gpuJobs.findIndex(entry=>entry.kind!=="diagnostic"&&entry.kind!=="trace");
         if(index<0)index=gpuJobs.findIndex(entry=>entry.kind!=="diagnostic");
         const old=gpuJobs.splice(index,1)[0];deleteJob(old);
-      }if(!gpuPollTimer)gpuPollTimer=setTimeout(pollGpuJobs,8);
+      }if(!gpuPollTimer)gpuPollTimer=setTimeout(pollGpuJobs,4);
     }
     function startTiming(){if(!gpuTimer)return null;const query=gl.createQuery();gl.beginQuery(gpuTimer.TIME_ELAPSED_EXT,query);return query;}
-    function finishTiming(query,kind,cpu,work={}){
-      if(query){gl.endQuery(gpuTimer.TIME_ELAPSED_EXT);enqueueJob({query,kind,cpu,version:renderVersion,frame:frameCounter,...work});}
+    function finishTiming(query,kind,cpu){
+      if(query){gl.endQuery(gpuTimer.TIME_ELAPSED_EXT);enqueueJob({query,kind,cpu,version:renderVersion,frame:frameCounter});}
       else timing(kind,cpu,"cpu-submission",renderVersion,frameCounter);
     }
     function queueDiagnostic(force=false){
@@ -1930,25 +2004,110 @@
       gl.readBuffer(gl.COLOR_ATTACHMENT2);gl.readPixels(0,0,target.width,target.height,gl.RGBA,gl.FLOAT,0);gl.readBuffer(gl.COLOR_ATTACHMENT0);gl.bindBuffer(gl.PIXEL_PACK_BUFFER,null);
       const fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);enqueueJob({kind:"diagnostic",buffer,fence,length,version:renderVersion,time:state.time,frame:frameCounter});gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.flush();metrics.diagnosticPending=true;metrics.diagnosticReadbacks++;
     }
-    function adaptBudget(active,duration,regime,useGlow){
-      if(!active||Number.isFinite(verification.rayBudget))return;
-      if(regime!==budgetRegime){budgetRegime=regime;gpuBudgetMs=null;gpuBudgetSamples=0;budgetSamplesUsed=0;skyInteractiveMs=null;}
-      if(gpuTimer&&gpuBudgetMs!==null&&performance.now()-gpuBudgetAt<1000){
-        // Timing samples from a previous display mode can finish late.
-        // Charge only the passes that the current display will use.
-        const reconstruction=taaValid&&state.display==="intensity"?metrics.reconstructionMs??0:0;
-        const glow=useGlow?metrics.glowMs??0:0;
-        ema=gpuBudgetMs*Math.max(1,metrics.raySamples)+reconstruction+(metrics.compositeMs||0)+glow+(skyLit?skyInteractiveMs??0:0);metrics.budgetTimingSource="gpu-query";
-        if(gpuBudgetSamples-budgetSamplesUsed<3)return;budgetSamplesUsed=gpuBudgetSamples;
-      }else{
-        // Without a valid GPU timer, elapsed frame time is an explicitly named
-        // scheduling fallback, never advertised as measured shader execution.
-        if(!(duration>0&&duration<1000))return;ema=.9*ema+.1*duration;metrics.budgetTimingSource="frame-wall";
-        if(frameCounter%12!==0)return;
+    function adaptBudget(m,size,active,duration,now){
+      if(Number.isFinite(verification.rayBudget))return;
+      if(!active){
+        // A pause interrupts the sampling window, but does not invalidate
+        // measured costs if the same grid and rendering path are resumed.
+        if(budget&&!budget.idle){budget.samples=[];budget.direction=0;budget.idle=true;}
+        return;
       }
-      if(ema>36&&budgetLevel>0)budgetLevel--;
-      else if(ema<24&&budgetLevel<BUDGET_SCALES.length-1)budgetLevel++;
-      budgetScale=BUDGET_SCALES[budgetLevel];metrics.budgetLevel=budgetLevel;
+      // Eased zoom changes the view every frame. A partial preview would
+      // never finish, and an oversized last draw can stall the first settled
+      // fence on Metal. Fit only these paused radio previews in one strip.
+      const zoomPreview=m.flow==="grmhd"&&state.paused&&state.viewZoom!==state.zoom;
+      const key=[state.scene,state.band,state.display,size.width,size.height,state.density,zoomPreview,
+        m.diskTemperature&&!state.interacting,m.recorded&&Boolean(simulation),m.diskTemperature&&metrics.turbulenceStatus].join(":");
+      if(budget?.key!==key){
+        const levels=budgetLevels(m,size,zoomPreview);
+        budget={key,levels,samples:[],lastSignal:0,resumed:0,load:1,stable:false,direction:0,changes:[]};
+        budgetLevel=levels.length-1;budgetScale=levels[budgetLevel].scale;
+        metrics.budgetLevel=budgetLevel;metrics.budgetTimingSource="frame-wall";ema=25;
+      }
+      if(budget.idle){budget.idle=false;budget.resumed=now;}
+      if(!budget.lastSignal||now-Math.max(budget.lastSignal,budget.resumed)>1000){
+        // Without a recent fence, elapsed frame time is only a scheduling
+        // fallback. Do not mix those estimates into the measured cost curve.
+        if(budget.lastSignal){budget=null;metrics.budgetTimingSource="frame-wall";return;}
+        if(!(duration>0&&duration<1000))return;
+        ema=.9*ema+.1*duration;
+        if(frameCounter%12===0){
+          if(ema>FRAME_TARGET&&budgetLevel>0)selectLevel(budgetLevel-1);
+          else if(ema<24&&budgetLevel<budget.levels.length-1)selectLevel(budgetLevel+1);
+        }
+        return;
+      }
+      const samples=budget.samples;
+      const slow=!budget.stable&&samples.length>=3&&samples.slice(0,3).every(ms=>ms>75);
+      if(!slow&&samples.length<9)return;
+      const sorted=samples.splice(0,slow?3:9).sort((a,b)=>a-b);
+      const median=sorted[Math.floor(sorted.length/2)];
+      const kept=sorted.filter(ms=>ms>=.67*median&&ms<=1.5*median);
+      const cost=Math.max(1,Math.round(slow?median:kept.reduce((sum,ms)=>sum+ms,0)/kept.length));
+      ema=cost;
+      if(budget.stable)checkLoad(cost,now);
+      else measureLevel(cost,now);
+    }
+    function selectLevel(level,now){
+      if(level===budgetLevel)return;
+      // Jobs hold the old array. Their fences still bound the queue but can
+      // no longer contribute a sample to this level, even on a quick return.
+      budget.samples=[];
+      if(budget.settled)budget.changes.push(now);
+      budgetLevel=level;budgetScale=budget.levels[level].scale;metrics.budgetLevel=level;
+    }
+    function bestLevel(){
+      const {levels,load}=budget,minimum=Math.min(...levels.map(level=>level.cost??Infinity));
+      // Past the frame target, extra rays must also cost less per ray. A
+      // volume tier that needs one more batch otherwise loses frames for
+      // little detail.
+      let best=0,rate=0;
+      levels.forEach((level,i)=>{
+        if(!level.cost)return;
+        const gain=level.rays/level.cost;
+        if(level.cost*load<=FRAME_TARGET||(level.cost<=COST_RATIO*minimum&&gain>rate))best=i;
+        rate=Math.max(rate,gain);
+      });
+      return best;
+    }
+    function measureLevel(cost,now){
+      const levels=budget.levels,top=levels.length-1;
+      levels[budgetLevel].cost=cost/budget.load;
+      // Probe across plateaus before rejecting a costly grid. A volume's
+      // entire range lies below 64k, so compare its requested tier and floor.
+      if(!budget.settled){
+        const middle=Math.max(0,levels.findLastIndex(level=>level.rays<=64000));
+        if(!levels[top].cost||levels[top].cost>FRAME_TARGET){
+          if(!levels[middle].cost)return selectLevel(middle,now);
+          if(levels[middle].cost>FRAME_TARGET&&!levels[0].cost)return selectLevel(0,now);
+          if(levels[0].cost&&levels[middle].cost>Math.max(FRAME_TARGET,COST_RATIO*levels[0].cost)){
+            if(middle>1&&!levels[1].cost)return selectLevel(1,now);
+          }else if(top>middle+1&&!levels[top-1].cost)return selectLevel(top-1,now);
+        }
+        if(!levels[top].cost)return selectLevel(top,now);
+      }
+      selectLevel(bestLevel(),now);
+      budget.stable=true;budget.settled=true;
+    }
+    function checkLoad(cost,now){
+      const levels=budget.levels,current=levels[budgetLevel],ratio=cost/current.cost;
+      let direction=0;
+      if(ratio>1.2*budget.load)direction=1;
+      if(ratio<.8*budget.load)direction=-1;
+      if(!direction||direction!==budget.direction){budget.direction=direction;return;}
+      budget.changes=budget.changes.filter(time=>now-time<30000);
+      if(budget.changes.length>=2)return;
+      budget.direction=0;budget.load=Math.abs(ratio-1)<.15?1:ratio;
+      const best=bestLevel();
+      // Only spend a probe when a second switch is available to return.
+      if(direction>0&&cost>FRAME_TARGET*COST_RATIO&&budgetLevel>0&&!budget.changes.length){
+        const rays=current.rays*FRAME_TARGET/cost;
+        const lower=Math.max(0,levels.findLastIndex(level=>level.rays<=rays));
+        if(!levels[lower].cost&&(best<=lower||best===budgetLevel)){
+          budget.stable=false;selectLevel(lower,now);return;
+        }
+      }
+      selectLevel(best,now);
     }
     function fluidFrameUniforms(){
       if(!simulation)return emptyFluidFrames;
@@ -1968,7 +2127,22 @@
       metrics.historyMissing=Boolean(dynamic.length&&!keepHistory);
       fluidFrameCache={times,layers,count};fluidFrameCacheDirty=false;return fluidFrameCache;
     }
-    function traceGrid(m,size,quality){
+    // Test the real, rounded grids. Small viewports, the settled afterglow
+    // floor and native volume tiers can collapse several requests into one.
+    function budgetLevels(m,size,zoomPreview){
+      const requested=state.density||160000,volume=m.flow==="grmhd3d";
+      const top=volume?A.samplingTier(requested).volumeActive:Math.min(zoomPreview?STOKES_BAND:240000,requested);
+      const steps=volume?A.samplingTiers.map(tier=>tier.volumeActive):[16000,32000,64000,128000];
+      const floor=volume?16000:0,range=volume?top-floor:requested,levels=[];
+      for(const cap of [...steps.filter(value=>value<top),top]){
+        const scale=range?(cap-floor)/range:1;
+        const grid=traceGrid(m,size,false,scale),rays=grid.width*grid.height;
+        if(levels.at(-1)?.rays===rays)levels.pop();
+        levels.push({scale,rays});
+      }
+      return levels;
+    }
+    function traceGrid(m,size,quality,scale=budgetScale){
       const requested=state.density||160000;
       // The cold annulus keeps evolving after the camera stops. At the drag
       // minimum its narrow lensed images break up, especially on throttled
@@ -1979,7 +2153,7 @@
       // For a native volume only the headroom above the drag floor is
       // adaptive. Scaling the global request first would saturate every tier.
       const tier=m.flow==="grmhd3d"?A.samplingTier(requested):null;
-      const active=tier?minimum+(tier.volumeActive-minimum)*budgetScale:Math.max(minimum,requested*budgetScale);
+      const active=tier?minimum+(tier.volumeActive-minimum)*scale:Math.max(minimum,requested*scale);
       const paused=Math.min(requested*2,tier?.volumePaused??650000);
       const budget=verification.rayBudget??Math.min(quality?paused:Math.min(active,240000),size.width*size.height);
       const aspect=size.width/size.height,height=Math.max(32,Math.floor(Math.sqrt(budget/aspect)));
@@ -1991,13 +2165,14 @@
     function render(size,quality,grid,jitter=[0,0],refine=null,continuing=false){
       if(!refine&&!continuing)traceYaw=(state.yaw||0)+(state.drift||0);
       const started=performance.now(),m=sceneModel(),camera=observer(m,traceYaw);updateProfile(m);
+      if(m.flow==="grmhd"&&loading)return false;
       const scalar=m.flow==="thermal"&&state.display==="intensity"&&!verification.forceFullThermal;
       const full=m.flow==="grmhd3d"&&simulation?volumeProgram:traceProgram;
       const p=scalar?scalarProgram:full,u=p.u;
       // Only a deferred sky allocates the extra escape-map attachment.
       if(!refine){skyDeferred=defersSky(m);metrics.skyDeferred=skyDeferred;}
       const {width,height}=grid;
-      if(!refine){ensureTarget(width,height);renderVersion++;metrics.renderVersion=renderVersion;metrics.diagnosticCurrent=false;refineValid=false;}
+      if(!refine)ensureTarget(width,height);
       const outWidth=refine?refine.width:width,outHeight=refine?refine.height:height;
       const output=refine?.liveTarget??(refine?ensureRefineTarget(outWidth,outHeight):target);
       gl.bindFramebuffer(gl.FRAMEBUFFER,output.fbo);gl.viewport(0,0,outWidth,outHeight);gl.useProgram(p.p);
@@ -2045,6 +2220,7 @@
       const metadata=simulation?.metadata;
       gl.uniform1i(u.uAzimuthalCount,metadata?.resolution[2]??1);gl.uniform1f(u.uRadialCount,metadata?.resolution[0]??64);gl.uniform1f(u.uPolarCount,metadata?.resolution[1]??64);
       gl.uniform1f(u.uPolarMinimum,metadata?.polarMinimum??0);gl.uniform1f(u.uPolarSpan,metadata?((metadata.polarMaximum??Math.PI)-(metadata.polarMinimum??0)):Math.PI);gl.uniform1f(u.uPhiMinimum,metadata?.phiMinimum??0);
+      gl.uniform1f(u.uSigmaMax,P.sigmaMax[m.flow]??1);
       gl.uniform1f(u.uGasGamma,metadata?.adiabaticIndex??5/3);gl.uniform1f(u.uAtmosMinimum,metadata?.densityFloor?.constant??0);gl.uniform1f(u.uAtmosCoefficient,metadata?.densityFloor?.coefficient??1e-7);gl.uniform1f(u.uAtmosPower,metadata?.densityFloor?.power??-1.5);
       if(u.uTimes!=null){const frames=fluidFrameUniforms();if(metadata)gl.uniform2f(u.uGrid,metadata.radialStart,metadata.radialStep);else{frames.times[0]=0;frames.layers[0]=0;gl.uniform2f(u.uGrid,0,1);}gl.uniform1fv(u.uTimes,frames.times);if(u.uLayers)gl.uniform1iv(u.uLayers,frames.layers);gl.uniform1i(u.uFrameCount,frames.count);}
       sampler(p,"uDisk",0,diskTexture);sampler(p,"uSpectrum",1,spectrumTexture);sampler(p,"uBessel",2,besselTexture);sampler(p,"uTheta",3,thetaTexture);["uFluid","uVelocity","uMagnetic"].forEach((name,i)=>sampler(p,name,4+i,fluidTextures[i],true));
@@ -2060,17 +2236,60 @@
       if(refine){
         gl.uniform1f(u.uRimPhase,refine.history?phases[taaFrame%phases.length][0]:0);
         gl.uniform2f(u.uFineTexel,1/outWidth,1/outHeight);
-        gl.uniform1f(u.uEdgeFloor,.004/(A.scenes[state.scene]?.displayGain||1));
-        drawRays(p,outWidth,outHeight,maxSteps);
-        if(refine.liveTarget){metrics.liveRefineBuilds++;return;}
-        metrics.refineBuilds++;metrics.refineWidth=outWidth;metrics.refineHeight=outHeight;return;
+        gl.uniform1f(u.uEdgeFloor,.004/traceGain);
       }
-      const query=startTiming();drawRays(p,outWidth,outHeight,maxSteps);finishTiming(query,"trace",performance.now()-started,{interactive:!quality,regime:state.scene+":"+scalar,rays:width*height});
+      // At 12x the camera is within two horizon radii. Long paths through
+      // dense plasma can still time out at 64k, even in a single scissor.
+      const nearRadio=m.flow==="grmhd"&&camera.r<2*m.horizon;
+      const limit=refine?128000:STOKES_BAND/(nearRadio?4:1);
+      if(quality&&p===traceProgram&&volumeBackpressure&&outWidth*outHeight>limit){
+        if(!drawBand(outWidth,outHeight,limit,refine?progressiveKey:grid.key))return false;
+        if(!refine)renderVersion++;
+      }else if(refine){
+        drawRays(p,outWidth,outHeight,maxSteps);
+      }else{
+        const query=startTiming();
+        drawRays(p,outWidth,outHeight,maxSteps);
+        renderVersion++;
+        finishTiming(query,"trace",performance.now()-started);
+      }
+      if(refine){
+        if(refine.liveTarget)metrics.liveRefineBuilds++;
+        else{metrics.refineBuilds++;metrics.refineWidth=outWidth;metrics.refineHeight=outHeight;}
+        return true;
+      }
+      // Freeze the gain with the completed observation. An advancing clock
+      // must not brighten an earlier frame while its replacement is queued.
+      traceGain=m.flow==="grmhd"&&state.display==="intensity"&&simulation?.exposure
+        ?P.radioGain(simulation.exposure,state.scene,state.tilt,observationTime)
+        :A.scenes[state.scene].displayGain??1;
+      metrics.renderVersion=renderVersion;metrics.diagnosticCurrent=false;refineValid=false;
       metrics.geodesicBuilds++;metrics.traceWidth=width;metrics.traceHeight=height;metrics.raySamples=width*height;metrics.traceQuality=quality?"refined":"interactive";metrics.transferMode=scalar?"scalar-intensity":"full-stokes";metrics.geodesicStepper=verification.forceUnseededBS?"bs32-unseeded":"bs32-fsal";
       metrics.observerDistance=camera.r;metrics.initialObserverDistance=m.initialObserverDistance??80;metrics.computationalRadius=m.outer;metrics.skyRadius=m.skyRadius??150;metrics.observerKind=state.observer;metrics.horizonFade=0;metrics.fluid=m.flow;metrics.observationTime=m.recorded?observationTime:null;metrics.simulationTime=m.recorded?simulationTime:null;metrics.waitingForData=m.recorded&&observationTime>availableTime+1e-6;metrics.movieEnded=m.recorded&&["unavailable","failed","finite-3d"].includes(metrics.continuationStatus)&&observationTime>=availableTime;metrics.cameraProperTime=camera.properTime;
       // Production readback is PBO/fence based; tests use readback() below to
       // obtain all channels synchronously and update exact status counts.
       diagnosticRequested=true;
+      return true;
+    }
+    // Long full-Stokes fragments can time out on Metal. Keep the viewport
+    // fixed so every pixel has exactly the same ray as in a single draw.
+    // Wait even for the last band before publishing or starting the edge pass.
+    function drawBand(width,height,limit,key){
+      const count=Math.ceil(width*height/limit);
+      band??={key,index:0};
+      if(band.index===count){band=null;return true;}
+      const y=Math.floor(height*band.index/count);
+      band.index++;
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(0,y,width,Math.floor(height*band.index/count)-y);
+      gl.drawArrays(gl.TRIANGLES,0,6);
+      gl.disable(gl.SCISSOR_TEST);
+      fenceBand();onNeedsFrame();
+      return false;
+    }
+    function fenceBand(){
+      bandFence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);gl.flush();
+      bandSubmitted=performance.now();
     }
     function drawRays(p,width,height,maxSteps){
       if(p!==volumeProgram){
@@ -2109,15 +2328,27 @@
     }
     function draw(size,seconds=0){
       if(disposed||document.hidden)return;
+      if(bandFence){
+        const status=gl.clientWaitSync(bandFence,0,0);
+        if(status===gl.TIMEOUT_EXPIRED){
+          // WebKit can keep returning TIMEOUT for the first fence after a
+          // zoom. A later fence covers the same draw in command order. Never
+          // advance on a timeout or submit the band a second time.
+          if(performance.now()-bandSubmitted>1000){gl.deleteSync(bandFence);fenceBand();}
+          onNeedsFrame();return;
+        }
+        gl.deleteSync(bandFence);bandFence=null;
+        if(status===gl.WAIT_FAILED)band=null;
+      }
       const currentModel=sceneModel();
+      updateVolumeLifetime(currentModel.flow);
       if(currentModel.diskTemperature&&metrics.turbulenceStatus==="idle")requestTurbulence();
-      // A volume frame can cost more than one display refresh. Retain only
-      // one submitted volume frame; camera/UI state keeps advancing and the
-      // next draw samples its newest event after this fence completes. Without
-      // this bound, eased zoom queues hundreds of obsolete traces before GPU
-      // timing can adapt, eventually exhausting the driver's work queue.
-      const limitQueue=volumeBackpressure&&(currentModel.flow==="grmhd3d"||currentModel.diskTemperature);
-      if(limitQueue&&volumeFrame&&!finishVolumeFrame(performance.now()))return;
+      // Retain the stricter one-frame bound for volume playback. Paused
+      // sampling has its own finite schedule and never waits on this queue.
+      const volume=Boolean(currentModel.flow==="grmhd3d"||currentModel.diskTemperature);
+      const limitQueue=volumeBackpressure&&!state.paused;
+      if(frames.length)finishFrames(performance.now());
+      if(limitQueue&&frames.length>=(volume?1:2)){frameWaiting=true;return;}
       frameCounter++;const started=performance.now(),duration=lastWall===null?0:started-lastWall;lastWall=started;
       if(currentModel.flow==="grmhd"&&simulation&&continuation){
         const solverActive=!state.paused&&!document.hidden;
@@ -2145,32 +2376,37 @@
       const density=currentModel.flow==="grmhd3d"?0:state.density;
       const azimuth=turnable?"turn":Math.round(yaw/Math.max(1e-9,driftStep)),key=[state.scene,state.model,state.spin,state.charge,state.tilt,state.viewZoom,state.flightRadius,state.flightLens,state.flightStartRadius,azimuth,state.band,state.observer,state.look,state.display,!separateSky&&showGalaxy(),density,size.width,size.height,size.scale].join(":");
       const changed=key!==geometryKey,active=Boolean(state.interacting||(evolving&&!state.paused));
-      if(changed){geometryKey=key;refinementDue=Boolean(state.paused&&!state.interacting);clearTimeout(timer);if(!active&&!state.paused)timer=setTimeout(()=>{refinementDue=true;onNeedsFrame();},180);}
+      if(changed&&!band){refinementDue=Boolean(state.paused&&!state.interacting);clearTimeout(timer);if(!active&&!state.paused)timer=setTimeout(()=>{refinementDue=true;onNeedsFrame();},180);}
       // Settling a drag, pausing playback and switching the budget can change
       // required quality without changing camera geometry. Compare quality to
       // the quality actually rendered, never an anticipated refinement flag.
       if((lastInteractive&&!state.interacting)||(lastActive&&!active))refinementDue=true;
       lastInteractive=Boolean(state.interacting);lastActive=active;
       const useGlow=state.display==="intensity"||state.display==="linear";
-      adaptBudget(active,duration,state.scene+":"+(currentModel.flow==="thermal"&&state.display==="intensity"&&!verification.forceFullThermal),useGlow);
+      adaptBudget(currentModel,size,active,duration,started);
       let quality=Boolean(!state.interacting&&(state.paused||(!active&&refinementDue)));
       // A refined trace stays valid while the view only turns, so a yaw drag
       // keeps the settled disk instead of dropping to the interactive budget.
-      const kept=turnable&&!changed&&Boolean(target)&&refined&&!quality;if(kept)quality=true;
+      const kept=!band&&turnable&&!changed&&Boolean(target)&&refined&&!quality;if(kept)quality=true;
       const temporal=enhanced&&!quality&&active&&state.display==="intensity"&&!verification.sampleJitter;
       const portrait=enhanced&&state.display==="intensity"&&state.band===currentModel.band;
       const diskStyle=portrait?diskStyles[state.scene]:undefined;
       const goal=progressiveEnabled&&quality&&state.paused&&!state.interacting&&state.display!=="accuracy"?progressiveLimit:1;
       const grid=traceGrid(currentModel,size,quality);
       const sampleKey=[key,quality,goal,evolving?state.time:0,grid.width,grid.height].join(":");
-      const retrace=!kept&&(changed||(evolving&&lastTime!==state.time)||quality!==refined||!target||sampleKey!==progressiveKey);
+      // A partial write can also invalidate a previously cached view if
+      // the camera moves away and back before that write has finished.
+      grid.key=sampleKey;
+      const interrupted=band&&band.key!==sampleKey;
+      if(interrupted){band=null;geometryKey="";}
+      const retrace=!kept&&(interrupted||changed||(evolving&&lastTime!==state.time)||quality!==refined||!target||sampleKey!==progressiveKey);
       if(retrace){
         progressiveSamples=0;metrics.progressiveRaySamples=0;
         const jitter=goal>1?STATIC_JITTER[0]:temporal?phases[taaFrame++%phases.length]:(verification.sampleJitter||[0,0]);
-        render(size,quality,grid,jitter);traceJitter=jitter;
+        if(!render(size,quality,grid,jitter))return;
+        geometryKey=key;traceJitter=jitter;
         if(temporal){
-          // Charge the extra display work to GPU frame time separately
-          // from the cost per physical ray, including the live edge pass.
+          // Keep reconstruction and live edges separate in diagnostics.
           const begin=performance.now(),query=startTiming();
           const history=resolveTemporal(size,!changed);
           const liveTarget=taaTargets[taaIndex];
@@ -2187,7 +2423,9 @@
         if(goal>1)accumulateSample();progressiveSamples=1;
         lastTime=state.time;refined=quality;
       }else if(!kept&&goal>1&&progressiveSamples<goal){
-        const jitter=STATIC_JITTER[progressiveSamples];render(size,quality,grid,jitter,null,true);traceJitter=jitter;accumulateSample();progressiveSamples++;
+        const jitter=STATIC_JITTER[progressiveSamples];
+        if(!render(size,quality,grid,jitter,null,true))return;
+        traceJitter=jitter;accumulateSample();progressiveSamples++;
       }
       metrics.progressiveSamples=progressiveSamples;metrics.progressiveRaySamples=progressiveSamples*metrics.raySamples;
       if(!kept&&goal>1&&progressiveSamples<goal)onNeedsFrame();
@@ -2225,6 +2463,10 @@
       // Signed Stokes V and categorical diagnostics replace the intensity
       // colour completely. They need a valid sampler, but no bloom pyramid.
       if(useGlow)updateGlow(size,images[0],backdrop?null:stars);
+      // Changing the drawing buffer clears it. A settled trace can span many
+      // frames, so keep the last image until its replacement is composited.
+      if(canvas.width!==size.width)canvas.width=size.width;
+      if(canvas.height!==size.height)canvas.height=size.height;
       const compositeStarted=performance.now();gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,size.width,size.height);gl.useProgram(displayProgram.p);
       sampler(displayProgram,"uImage",0,images[0]);sampler(displayProgram,"uStokes",1,images[1]);sampler(displayProgram,"uDiagnostic",2,target.images[2]);sampler(displayProgram,"uGlow",3,useGlow?glowImage():diskTexture);
       gl.uniform1f(displayProgram.u.uEdgeRadius,taaValid||refineValid?1.35:0);
@@ -2269,30 +2511,36 @@
         gl.uniformMatrix3fv(u.uDustBasis,false,camera.basis.flatMap((axis,i)=>axis.slice(0,3).map(x=>x*scales[i])));
         gl.uniform1f(u.uDiskClock,state.time);
       }
-      const displayGain=A.scenes[state.scene]?.displayGain||1;
       // Exposure only composites existing float buffers and never rebuilds the
       // model, disk/spectrum table, observer or geodesics.
-      gl.uniform2f(displayProgram.u.uOutput,size.width,size.height);gl.uniform1i(displayProgram.u.uDither,enhanced?1:0);gl.uniform1f(displayProgram.u.uExposure,(state.exposure||1)*displayGain);
+      gl.uniform2f(displayProgram.u.uOutput,size.width,size.height);gl.uniform1i(displayProgram.u.uDither,enhanced?1:0);gl.uniform1f(displayProgram.u.uExposure,(state.exposure||1)*traceGain);
       gl.uniform1i(displayProgram.u.uBand,["visible","xray","radio","bolometric"].indexOf(state.band));gl.uniform1i(displayProgram.u.uDisplay,["intensity","linear","circular","accuracy"].indexOf(state.display));const query=startTiming();gl.drawArrays(gl.TRIANGLES,0,6);finishTiming(query,"composite",performance.now()-compositeStarted);
       if(verification.disableTimers)timing("endToEnd",performance.now()-started,"cpu-submission",renderVersion,frameCounter);
       if(limitQueue||!verification.disableTimers){
-        const job={kind:"endToEnd",fence:gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0),start:started,version:renderVersion,frame:frameCounter};
-        if(limitQueue){
-          // The queue guard must outlive the bounded timing history.
-          volumeFrame=job;metrics.volumeGpuBusy=true;
-          if(!gpuPollTimer)gpuPollTimer=setTimeout(pollGpuJobs,8);
-        }else enqueueJob(job);
-        gl.flush();
+        const fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
+        if(fence){
+          const samples=!verification.disableTimers&&retrace&&!quality?budget?.samples:null;
+          frames.push({fence,start:started,version:renderVersion,frame:frameCounter,samples,volume:limitQueue&&volume});
+          metrics.framesInFlight=frames.length;
+          if(limitQueue&&volume)metrics.volumeGpuBusy=true;
+          if(!gpuPollTimer)gpuPollTimer=setTimeout(pollGpuJobs,4);
+          gl.flush();
+        }
       }
-      displayKey=nextDisplayKey;metrics.displayGain=displayGain;metrics.radianceReference=profile.reference;metrics.frames++;metrics.composites++;
+      displayKey=nextDisplayKey;metrics.displayGain=traceGain;metrics.radianceReference=profile.reference;metrics.frames++;metrics.composites++;
     }
     function resetSimulation(){
+      budget=null;
+      updateVolumeLifetime(A.scenes[state.scene].flow);
       dynamicFrames.clear();invalidateFluidFrameCache();geometryKey="";metrics.latestSimulationTime=metrics.historyEndTime;metrics.solverProgressTime=metrics.historyEndTime;metrics.observationTime=null;metrics.simulationTime=null;metrics.historyMissing=false;metrics.waitingForData=false;
       if(metrics.dataStatus==="error")profileKey="";
       continuation?.reset();onNeedsFrame();
     }
-    function setSolverActive(value){continuation?.setActive(Boolean(value));}
-    function dispose(){if(disposed)return;disposed=true;clearTimeout(timer);clearTimeout(gpuPollTimer);clearTimeout(diagnosticTimer);if(volumeFrame)deleteJob(volumeFrame);volumeFrame=null;continuation?.destroy();gpuJobs.forEach(deleteJob);gpuJobs.length=0;discardTarget();glowLevels.forEach(level=>{deleteTarget(level.down);deleteTarget(level.up);});glowLevels=[];Object.values(skyTargets).forEach(deleteTarget);skyTargets={};textures.forEach(t=>gl.deleteTexture(t));textures.clear();metrics.registeredTextures=0;resources.reverse().forEach(f=>f());}
+    function setSolverActive(value){
+      if(document.hidden){budget=null;lastWall=null;}
+      continuation?.setActive(Boolean(value));
+    }
+    function dispose(){if(disposed)return;disposed=true;releaseVolume();if(bandFence)gl.deleteSync(bandFence);bandFence=null;band=null;clearTimeout(timer);clearTimeout(gpuPollTimer);clearTimeout(diagnosticTimer);frames.forEach(deleteJob);frames.length=0;continuation?.destroy();gpuJobs.forEach(deleteJob);gpuJobs.length=0;discardTarget();glowLevels.forEach(level=>{deleteTarget(level.down);deleteTarget(level.up);});glowLevels=[];Object.values(skyTargets).forEach(deleteTarget);skyTargets={};textures.forEach(t=>gl.deleteTexture(t));textures.clear();metrics.registeredTextures=0;resources.reverse().forEach(f=>f());}
     return {kind:"webgl",physical:true,metrics,count:()=>metrics.raySamples,draw,resetSimulation,setSolverActive,refine(){refinementDue=true;onNeedsFrame();},dispose,
       // Full synchronous test readback intentionally waits for GPU completion;
       // production diagnostics above never issue a blocking typed-array read.

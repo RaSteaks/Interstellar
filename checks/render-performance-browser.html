@@ -32,8 +32,11 @@ window.runRenderPerformanceChecks=async function(){
   wrap("deleteBuffer",buffer=>pendingPbos.delete(buffer));
   // Delay only completion polling, then release the real GPU fence. This
   // deterministic backlog checks stale provenance without fabricating success.
-  const realWait=gl.clientWaitSync.bind(gl);let holdFenceCompletions=false;
-  originals.set("clientWaitSync",realWait);gl.clientWaitSync=(...args)=>holdFenceCompletions?gl.TIMEOUT_EXPIRED:realWait(...args);
+  const realWait=gl.clientWaitSync.bind(gl);let holdFenceCompletions=false,stallNextFence=false,stalledFence=null;
+  originals.set("clientWaitSync",realWait);gl.clientWaitSync=(...args)=>{
+    if(stallNextFence){stalledFence=args[0];stallNextFence=false;}
+    return holdFenceCompletions||args[0]===stalledFence?gl.TIMEOUT_EXPIRED:realWait(...args);
+  };
   const timerExtension=gl.getExtension("EXT_disjoint_timer_query_webgl2"),realParameter=gl.getParameter.bind(gl);let forceDisjoint=false;
   // The failure path is injected; successful query durations always come from
   // the actual GPU. Restore normal driver results to check recovery afterwards.
@@ -232,6 +235,32 @@ window.runRenderPerformanceChecks=async function(){
     state.paused=true;draw();settle();
     report.checks.push({name:"hotspot observation time invalidates accumulation; playback samples remain independent",metrics:snapshot()});
 
+    // Hold the first strip, change the observer, then compare the completed
+    // sample with a single draw at the final pose. No partial image may escape.
+    const bandOptions={scene:"m87",time:9},bandSettings={rayBudget:96000,disableTimers:true,displayEnhancements:true};
+    await create(bandOptions,{...bandSettings,volumeBackpressure:true});
+    canvas.width=800;canvas.height=500;
+    // Withhold a single fence indefinitely. Only a later real GPU fence
+    // may confirm completion, including when the original view was replaced.
+    stallNextFence=true;clearCalls();draw();
+    const held=snapshot();state.tilt-=12;draw();
+    assert(!calls.draws.length&&held.composites===0,"A pending band was resubmitted or displayed");
+    await waitFor(()=>{draw();return engine.metrics.refineBuilds===1;},"Settled trace or edge bands stalled");
+    stalledFence=null;
+    const sliced=engine.readback(),completedBands=snapshot();
+    assert(completedBands.geodesicBuilds===1&&completedBands.composites===2,"A partial sample was counted as complete");
+    // A resize clears the canvas, so it must wait for the replacement image.
+    const resized={width:720,height:450,scale:450*.028};
+    clearCalls();engine.draw(resized,0);
+    assert(calls.draws.length===1&&canvas.width===800&&engine.metrics.composites===2,"A resize discarded the image before its replacement");
+    await waitFor(()=>{engine.draw(resized,0);return engine.metrics.composites>2;},"Resized trace stalled");
+    assert(canvas.width===720&&canvas.height===450,"The completed frame kept the old canvas size");
+    await create({...bandOptions,tilt:state.tilt},bandSettings);canvas.width=800;canvas.height=500;draw();
+    const whole=engine.readback();
+    equalBuffer(sliced.radiance,whole.radiance,"Restarted band radiance");
+    equalBuffer(sliced.stokes,whole.stokes,"Restarted band Stokes");
+    report.checks.push({name:"settled bands restart and match the new observer exactly",completedBands});
+
     // Production asynchronous diagnostics must converge to the settled latest
     // trace. Tracking real PBO buffers checks bounded in-flight work, while a
     // synchronous oracle independently checks the returned exact counts.
@@ -272,6 +301,7 @@ window.runRenderPerformanceChecks=async function(){
     state.interacting=true;
     for(let i=0;i<12;i++){await sleep(60);state.time+=.05;draw();}
     const dragRays=engine.metrics.raySamples;
+    assert(engine.metrics.budgetTimingSource==="frame-wall","Missing fences did not select wall-time fallback");
     assert(dragRays<settledRays,"Cold-disc drag lost its adaptive sampling");
     state.interacting=false;state.time+=.05;draw();
     assert(engine.metrics.raySamples===settledRays&&settledRays<=state.density,"Settled disc failed to recover the requested detail");
@@ -376,7 +406,28 @@ window.runRenderPerformanceChecks=async function(){
       report.checks.push({name:"quasar opening through the transition to integrated light",tilt,zooms,diameters});
     }
 
-    // Observe the production controller with real completed GPU queries. No
+    // A long paused radio zoom needs a bounded preview even before the
+    // first measurement. Its settled trace must recover the full request.
+    await create({scene:"jet",density:128000},{volumeBackpressure:true,disableTimers:true});
+    canvas.width=640;canvas.height=400;state.zoom=12;state.viewZoom=11.8;state.interacting=true;draw();
+    const previewRays=engine.metrics.raySamples;
+    assert(engine.metrics.traceQuality==="interactive"&&previewRays<=64000,"Paused zoom submitted an oversized radio preview");
+    state.viewZoom=12;state.interacting=false;
+    await waitFor(()=>{draw();return engine.metrics.traceQuality==="refined"&&engine.metrics.raySamples===256000;},"Radio zoom did not restore the full settled grid");
+    report.checks.push({name:"paused radio zoom bounds only the moving preview",previewRays,settledRays:engine.metrics.raySamples});
+
+    // Back pressure applies only to playback. Even when both real fences
+    // are held, the paused renderer must finish its finite sample sequence.
+    holdFenceCompletions=true;
+    await create({scene:"hotspot",paused:false,density:16000},{});
+    for(let i=0;i<5;i++){state.time+=.1;draw();}
+    assert(engine.metrics.framesInFlight===2&&engine.metrics.composites===2,"Playback queued more than two frames or stopped early");
+    state.paused=true;draw();settle();
+    assert(engine.metrics.progressiveSamples===4,"Playback fences blocked paused refinement");
+    holdFenceCompletions=false;
+    await waitFor(()=>engine.metrics.framesInFlight===0,"Frame fences were not released");
+
+    // Observe the controller with completed frame fences on every browser. No
     // elapsed-time threshold is asserted: GPU load and clocks vary by host.
     // A fixed viewport and requested density must map each discrete budget
     // level to stable dimensions, rather than continually reallocating them.
@@ -393,16 +444,18 @@ window.runRenderPerformanceChecks=async function(){
       budgetSamples.push({level:m.budgetLevel,source:m.budgetTimingSource,rays:m.raySamples,dimensions,traceMs:m.traceMs,frameMs:m.frameMs});
     }
     assert(engine.metrics.geodesicBuilds>=initialTraceBuilds+24,"Budget calibration reused old traces");
-    if(report.device.timerQueries)await waitFor(()=>{draw();return engine.metrics.budgetTimingSource==="gpu-query";},"Supported GPU timer never became the adaptive budget source");
+    await waitFor(()=>{draw();return engine.metrics.budgetTimingSource==="fence-busy";},"Frame completions never calibrated the adaptive budget");
     const calibrationSource=engine.metrics.budgetTimingSource;let disjointSource=null,recoveredSource=null;
     if(report.device.timerQueries){
+      await waitFor(()=>engine.metrics.traceTimingSource==="gpu-query","GPU trace diagnostics never became available");
       forceDisjoint=true;state.tilt+=.125;draw();
-      await waitFor(()=>{draw();return engine.metrics.budgetTimingSource==="frame-wall";},"GPU disjoint did not invalidate the calibrated controller estimate");
-      disjointSource=engine.metrics.budgetTimingSource;forceDisjoint=false;state.tilt+=.125;draw();
-      await waitFor(()=>{draw();return engine.metrics.budgetTimingSource==="gpu-query";},"Real GPU timing did not recover after disjoint ended");
-      recoveredSource=engine.metrics.budgetTimingSource;
+      await waitFor(()=>engine.metrics.traceTimingSource==="cpu-submission-disjoint","Disjoint query used for trace diagnostics");
+      assert(engine.metrics.budgetTimingSource==="fence-busy","A disjoint query invalidated independent fence timing");
+      disjointSource=engine.metrics.traceTimingSource;forceDisjoint=false;state.tilt+=.125;draw();
+      await waitFor(()=>engine.metrics.traceTimingSource==="gpu-query","Real GPU trace timing did not recover");
+      recoveredSource=engine.metrics.traceTimingSource;
     }
-    report.checks.push({name:"production adaptive budget uses real GPU timings, stable discrete dimensions and disjoint fallback/recovery",samples:budgetSamples,calibrationSource,disjointSource,recoveredSource,finalSource:engine.metrics.budgetTimingSource,textureAllocations:calls.allocations,levels:dimensionsByLevel.size});
+    report.checks.push({name:"bounded playback, fence budget, stable dimensions and independent disjoint diagnostics",samples:budgetSamples,calibrationSource,disjointSource,recoveredSource,finalSource:engine.metrics.budgetTimingSource,textureAllocations:calls.allocations,levels:dimensionsByLevel.size});
 
     // Hiding only float-linear support compiles and runs the real manual
     // filtering shaders, keeping actual framebuffer rendering and integration.

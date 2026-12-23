@@ -22,6 +22,6 @@ const output=path.join(__dirname,'../verification/render-performance');
     fs.writeFileSync(path.join(output,'report.json'),JSON.stringify(result,null,2)+'\n');
     assert.equal(result.pass,true,JSON.stringify(result,null,2));assert.deepEqual(errors,[]);
     await page.screenshot({path:path.join(output,'progressive-regressions.png'),fullPage:true});
-    console.log('PASS: actual GPU idle/composite caching, bounded progressive sampling, independent radiance/Stokes jitter mean, observation invalidation, diagnostic provenance, GPU budget disjoint fallback/recovery and manual float filtering.');
+    console.log('PASS: actual GPU idle/composite caching, bounded progressive sampling, independent radiance/Stokes jitter mean, observation invalidation, diagnostic provenance, fence budget, disjoint query diagnostics and manual float filtering.');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -241,6 +241,25 @@ assert.ok(P.attenuation(1000,[500,0,0],[0,10,0],10).flat().every(Number.isFinite
 const folder=path.join(__dirname,'../dist/data'),metadata=JSON.parse(fs.readFileSync(path.join(folder,'grmhd-torus.json'))),buffer=zlib.gunzipSync(fs.readFileSync(path.join(folder,'grmhd-torus.f32.gz')));
 assert.equal(crypto.createHash('sha256').update(buffer).digest('hex'),metadata.sha256);assert.equal(buffer.byteLength,metadata.bytes);
 assert.ok(metadata.maxDivB<2e-12&&metadata.maxVelocityNormError<1e-10&&metadata.times.length===41);
+// The normalization is tied to this exact native history and plasma cut.
+{
+ const table=JSON.parse(fs.readFileSync(path.join(folder,'radio-exposure.json'))),info=table.provenance;
+ assert.equal(info.sha256Uncompressed,metadata.sha256);
+ assert.deepEqual(info.sourceResolution,metadata.resolution);assert.equal(info.snapshotCount,metadata.times.length);
+ assert.deepEqual(P.sigmaMax,{grmhd:1,grmhd3d:50});assert.equal(info.sigmaMaxInclusive,P.sigmaMax.grmhd);
+ assert.equal(table.observationTimeM.at(-1),metadata.times.at(-1));
+ assert.deepEqual(info.targetF,{m87:.4301,sgrA:.54,jet:.4301});
+ assert.deepEqual(table.seriesByScene,{m87:'m87',jet:'m87',sgrA:'sgrA'});
+ for(const series of Object.values(table.log2GainQ)){
+  assert.equal(series.length,table.tiltDeg.length*table.observationTimeM.length);
+  assert.ok(series.every(q=>Number.isInteger(q)&&q>=-32768&&q<=32767));
+ }
+ // A synthetic plane in EV on unequal intervals has a known interior value.
+ const plane={tiltDeg:[-10,0,30],observationTimeM:[350,351,355],unitsPerEV:1024,
+  seriesByScene:{jet:'m87'},log2GainQ:{m87:[-2048,-1024,1024,-1024,0,2048,3072,4096,6144]}};
+ near(P.radioGain(plane,'jet',7.5,354),2**2.5);
+ near(P.radioGain(plane,'jet',-89,100),.25);near(P.radioGain(plane,'jet',89,900),64);
+}
 // Must equal the polar stretch the generator applied and both readers invert
 // (dist/plasma.js velocityTexture, the shader's theta table).
 assert.equal(metadata.thetaSlope,.7);

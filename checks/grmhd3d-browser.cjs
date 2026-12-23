@@ -134,6 +134,36 @@ const output=path.join(__dirname,'../verification/grmhd3d/browser',engine);fs.mk
    assert.ok(retry.same&&!retry.lost&&retry.error===0&&retry.finite&&retry.light>0,JSON.stringify(retry));
    assert.equal(retry.invalid+retry.unfinished,0);
   }
+  if(!smoke){
+   // Share a pending decode, cancel one consumer, then exercise both sides
+   // of the texture grace period without delaying the suite by 15 seconds.
+   report.volumeLifetime=await gpu.evaluate(async()=>{
+    const options={scene:'grmhd3d',verification:{rayBudget:1024,volumeGraceMs:100}};
+    const independent=BlackHolePlasma.loadSimulation('grmhd3d');
+    const first=runPhysicalCase(options);
+    const engine=currentEngine;
+    const switchTo=scene=>{
+     Object.assign(caseState,BlackHoleAstrophysics.scenes[scene],{scene});
+     engine.draw({width:640,height:400,scale:11.2});
+     return engine.metrics.dataStatus;
+    };
+    const cancelled=switchTo('isolated');
+    const shared=(await independent).fields.length;
+    BlackHolePlasma.releaseSimulation('grmhd3d');
+    await first;
+    const afterPeer=engine.metrics.dataStatus;
+    const result=await runPhysicalCase({...options,reuse:true});
+    const cpu=engine.metrics.historyCpuBytes;
+    switchTo('isolated');
+    const reused=switchTo('grmhd3d');
+    switchTo('isolated');
+    const before=engine.metrics.registeredTextures;
+    await new Promise(resolve=>setTimeout(resolve,250));
+    return {cancelled,shared,afterPeer,reloaded:result.dataStatus,cpu,
+     reused,released:engine.metrics.dataStatus,freed:before-engine.metrics.registeredTextures,bytes:engine.metrics.solverTextureBytes};
+   });
+   assert.deepEqual(report.volumeLifetime,{cancelled:'idle',shared:3,afterPeer:'idle',reloaded:'ready',cpu:0,reused:'ready',released:'idle',freed:3,bytes:0});
+  }
   const old=await gpu.evaluate(()=>runPhysicalCase({scene:'m87',observer:'static',density:4096}));assert.equal(old.dataStatus,'ready');assert.equal(old.finite,true);assert.equal(old.invalidRays,0);assert.equal(old.unfinishedRays,0);report.legacy=old;await gpu.close();
   if(smoke){report.passed=true;console.log('PASS: native 3D smoke, actual time evolution and legacy 2D loading.');return;}
 

@@ -9,7 +9,7 @@ const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-10,`${actua
 // Run the production app and gesture handlers with a controllable clock. Only the
 // DOM and GPU are doubles; no drift or interaction-state logic is copied here.
 function fixture(reduced=false){
- let now=0,nextId=1,state,refinements=0;const frames=new Map(),timers=new Map(),nodes=new Map(),registry=new Map();
+ let now=0,nextId=1,state,drawn,refinements=0;const frames=new Map(),timers=new Map(),nodes=new Map(),registry=new Map();
  const rendererMetrics={dataStatus:'ready',timingSource:'cpu-submit',grmhdResolution:[64,64],grmhdFrames:41,latestSimulationTime:800};
  class Target{
   constructor(){
@@ -48,7 +48,7 @@ function fixture(reduced=false){
  const context={document,window,console,AbortController,performance:{now:()=>now},ResizeObserver:class{observe(){}},
   requestAnimationFrame:handler=>{const id=nextId++;frames.set(id,handler);return id;},cancelAnimationFrame:id=>frames.delete(id),
   setTimeout:(handler,delay)=>{const id=nextId++;timers.set(id,{handler,at:now+delay});return id;},clearTimeout:id=>timers.delete(id),
-  BlackHolePhysicalRenderer:{create:options=>{state=options.state;return {kind:'webgl',physical:true,count:()=>state.density,draw(){},refine(){refinements++;},metrics:rendererMetrics};}}
+  BlackHolePhysicalRenderer:{create:options=>{state=options.state;return {kind:'webgl',physical:true,count:()=>state.density,draw(size){drawn=size;},refine(){refinements++;},metrics:rendererMetrics};}}
  };
  vm.createContext(context);
  // Use the real timelike camera/scene logic; only rasterization remains a double.
@@ -61,7 +61,7 @@ function fixture(reduced=false){
   }
  }
  function preference(matches){media.matches=matches;media.fire('change',{matches});}
- return {advance,preference,state:()=>state,scenes:context.BlackHoleAstrophysics.scenes,metrics:rendererMetrics,surface:node('cosmos'),shell:node('control-shell'),document,window,node,models,refinements:()=>refinements,configure:settings=>registry.get('configure_observation').execute(settings),observe:()=>registry.get('get_observation').execute({})};
+ return {advance,preference,state:()=>state,scenes:context.BlackHoleAstrophysics.scenes,metrics:rendererMetrics,surface:node('cosmos'),drawn:()=>drawn,shell:node('control-shell'),document,window,node,models,refinements:()=>refinements,configure:settings=>registry.get('configure_observation').execute(settings),observe:()=>registry.get('get_observation').execute({})};
 }
 
 const baseline=fixture(),initialView=baseline.observe().flight;
@@ -128,18 +128,16 @@ const panelAngle=panel.state().drift;panel.advance(12);near(panel.state().drift,
 panel.shell.open=false;panel.shell.fire('toggle');panel.advance(5);near(panel.state().drift,panelAngle);
 panel.advance(5);assert.ok(panel.state().drift>panelAngle);
 
-// A dimension write clears the drawing buffer. Keep the presented image
-// across several viewport changes until the GPU accepts another frame.
+// A dimension write clears the drawing buffer. The app only reports the new
+// size; the GPU renderer resizes its canvas with the frame that fills it.
 const resizing=fixture();resizing.advance(.1);
-assert.deepEqual([resizing.surface.width,resizing.surface.height],[1440,900]);
-resizing.metrics.volumeGpuBusy=true;
+const {width:bufferWidth,height:bufferHeight}=resizing.surface;
 for(const width of [844,390]){
  resizing.node('scene').getBoundingClientRect=()=>({width,height:844});
  resizing.document.fire('fullscreenchange');resizing.advance(.1);
- assert.deepEqual([resizing.surface.width,resizing.surface.height],[1440,900]);
+ assert.deepEqual([resizing.drawn().width,resizing.drawn().height],[width,844]);
+ assert.deepEqual([resizing.surface.width,resizing.surface.height],[bufferWidth,bufferHeight]);
 }
-resizing.metrics.volumeGpuBusy=false;resizing.advance(.1);
-assert.deepEqual([resizing.surface.width,resizing.surface.height],[390,844]);
 
 // The WebGL startup view must also be reachable via the preset selector.
 // The extended quasar keeps its own 8° elevation and accreting disc.
