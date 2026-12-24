@@ -161,7 +161,8 @@
                 <span>求解诊断</span><span class="group-meta" id="solver-meta">准备中</span>
               </summary>
               <div class="group-body">
-                <div class="solver-readout" id="solver-readout" hidden aria-live="polite"><span id="solver-status">求解数据准备中</span><span id="solver-grid">网格与历史待校验</span><span><output id="solver-latest">等待计算数据</output> · <output id="solver-observation">观测时刻待选定</output> · <output id="solver-rate">准备中</output></span><span id="solver-history">历史待校验</span><span id="solver-diagnostics">守恒与约束诊断等待中</span></div>
+                <!-- Not a live region: the observation time changes several times per second. Status changes are announced by #status. -->
+                <div class="solver-readout" id="solver-readout" hidden><span id="solver-status">求解数据准备中</span><span id="solver-grid">网格与历史待校验</span><span><output id="solver-latest">等待计算数据</output> · <output id="solver-observation">观测时刻待选定</output> · <output id="solver-rate">准备中</output></span><span id="solver-history">历史待校验</span><span id="solver-diagnostics">守恒与约束诊断等待中</span></div>
               </div>
             </details>
 
