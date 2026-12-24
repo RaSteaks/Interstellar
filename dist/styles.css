@@ -81,6 +81,34 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round
   }
 }
 
+/* Sits above the one-line loading message and shares its centring. */
+.load-progress {
+  position: absolute;
+  z-index: 1;
+  inset-inline: 16px;
+  bottom: calc(max(24px, env(safe-area-inset-bottom)) + 48px);
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  margin-inline: auto;
+  padding: 4px 4px 4px 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-radius: 12px;
+  color: var(--muted);
+  background: #08090dd9;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.load-progress[hidden] { display: none; }
+.load-progress progress { appearance: none; width: 120px; height: 4px; border: 0; border-radius: 2px; background: var(--line); overflow: hidden; }
+.load-progress progress::-webkit-progress-bar { background: var(--line); }
+.load-progress progress::-webkit-progress-value { background: var(--accent); }
+.load-progress progress::-moz-progress-bar { background: var(--accent); }
+.load-progress button { min-width: 56px; min-height: 44px; padding: 0 12px; border: 0; border-radius: 9px; color: var(--accent); background: var(--surface-raised); cursor: pointer; }
+.scene.controls-open .load-progress { right: calc(var(--panel-width) + max(16px, env(safe-area-inset-right)) + 16px); }
+
 /* Only the dial intercepts gestures in the collapsed state. The wider panel
    should never create an invisible strip above the canvas. */
 .control-shell {
@@ -413,6 +441,9 @@ kbd { display: inline-block; min-width: 22px; padding: 0 5px; background: var(--
   }
   .flight-status { right: 78px; max-width: calc(100% - 94px); }
   .scene.controls-open .flight-status { right: 16px; bottom: calc(var(--panel-height) + max(22px, env(safe-area-inset-bottom) + 10px)); max-width: calc(100% - 32px); }
+  .load-progress { right: 78px; }
+  .scene.controls-open .load-progress { right: 16px; bottom: calc(var(--panel-height) + max(22px, env(safe-area-inset-bottom) + 10px) + 46px); }
+  .load-progress progress { width: 88px; }
   /* Explicit heights and 16px text preserve the native picker and prevent
      iOS zooming the page as an exact value takes focus. */
   .choice select { height: 46px; font-size: 16px; }

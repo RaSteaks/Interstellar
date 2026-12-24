@@ -19,7 +19,7 @@
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2308090d'/%3E%3Cg fill='none' stroke='%23accaff' stroke-width='1.6' transform='rotate(-16 16 16)'%3E%3Ccircle cx='16' cy='16' r='8'/%3E%3Cellipse cx='16' cy='16' rx='14' ry='4'/%3E%3C/g%3E%3C/svg%3E" />
     <!-- Content-derived cache tokens refresh the renderer and its display/readout contract together. -->
-    <link rel="stylesheet" href="./styles.css?v=e24bea9dc6ad" />
+    <link rel="stylesheet" href="./styles.css?v=ef9f8df3516c" />
     <!-- The Canvas fallback uses physics.js. The historical particle tracer
          and its geodesic kernel are only needed by offline comparisons. -->
     <script src="./physics.js?v=feeabd95956b" defer></script>
@@ -27,12 +27,12 @@
     <!-- Shared physical kernels precede the volume transfer solver and app state. -->
     <script src="./relativity.js?v=3961be9ebb49" defer></script>
     <script src="./astrophysics.js?v=116bc4d13530" defer></script>
-    <script src="./plasma.js?v=2ecfe2a12fbf" defer></script>
+    <script src="./plasma.js?v=259d2450829d" defer></script>
     <!-- The continuation coordinator stays separate so finite-history fallback remains testable. -->
     <script src="./grmhd-continuation.js?v=21d6abd20a2e" defer></script>
     <!-- Refresh content hashes after shader or sampler edits so deployments load the matching render paths. -->
-    <script src="./physical-renderer.js?v=1a9cdb1e8168" defer></script>
-    <script src="./app.js?v=d1cc3fdf79d3" defer></script>
+    <script src="./physical-renderer.js?v=aa9b954d35bb" defer></script>
+    <script src="./app.js?v=3b2207dc11d6" defer></script>
   </head>
   <body>
     <main class="scene" id="scene" aria-label="黑洞观测站">
@@ -40,6 +40,11 @@
       <canvas id="cosmos" tabindex="0" aria-label="黑洞辐射影像，可单指拖动、双指捏合或用滚轮缩放；自由落体模式可跨越外视界，缩小或 Esc 返回；方向键调视角，加减键缩放，空格播放或暂停，C 键展开或收起控制，问号键查看全部快捷键。"></canvas>
 
       <p class="flight-status" id="flight-status" role="status" aria-live="polite" hidden></p>
+      <div class="load-progress" id="load-progress" hidden>
+        <progress id="load-bar" max="1" value="0" aria-label="三维数据下载进度"></progress>
+        <span id="load-amount"></span>
+        <button id="cancel-load" type="button" aria-label="取消三维数据下载">取消</button>
+      </div>
 
       <!-- The outer disclosure owns panel visibility; inner disclosures are UI-only and never alter shared observation state. -->
       <details class="control-shell" id="control-shell">
@@ -90,7 +95,7 @@
                     <option value="m87">M87* · 射电热流与喷流</option>
                     <option value="sgrA">银河系中心 · 射电热流</option>
                     <option value="jet">喷流基部 · 侧面观察</option>
-                    <option value="grmhd3d">全局三维 GRMHD · 史瓦西</option>
+                    <option value="grmhd3d">全局三维 GRMHD · 史瓦西（下载约 164 MiB）</option>
                   </optgroup>
                   <optgroup label="轨道旅程">
                     <option value="plunge">史瓦西 · 绕行坠落</option>

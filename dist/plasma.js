@@ -119,28 +119,38 @@
     if(dimensions===3&&(!Number.isFinite(metadata.observationStart)||metadata.observationStart<metadata.times[0]||metadata.observationStart>metadata.times[metadata.times.length-1]))throw new Error("Invalid GRMHD observation window");
     return metadata;
   }
-  async function readSimulationRecords(dataset,metadata,signal) {
+  async function readSimulationRecords(dataset,metadata,signal,onProgress) {
     if(!globalThis.DecompressionStream)throw new Error("This browser cannot decompress the GRMHD movie");
     // SubtleCrypto exists only in secure contexts; without this check a plain-http
     // preview fails with a TypeError that reads like a corrupt movie.
     if(!globalThis.crypto?.subtle)throw new Error("Checking the GRMHD movie hash needs a secure context (https or localhost)");
     const readBlock=async file=>{
       const response=await fetch(dataBase+file,{signal});if(!response.ok)throw new Error("GRMHD data request failed");
-      return new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+      return response.body.pipeThrough(new DecompressionStream("gzip"));
     };
     let buffer;
     if(dataset==="grmhd3d"&&Array.isArray(metadata.chunks)){
-      buffer=new ArrayBuffer(metadata.bytes);const destination=new Uint8Array(buffer);let offset=0;
+      buffer=new ArrayBuffer(metadata.bytes);const destination=new Uint8Array(buffer);let offset=0,received=0,reported=0;
+      // Decoded bytes scaled to the compressed size keep the count exact at
+      // every block boundary, whatever encoding the server adds in transit.
+      const total=metadata.chunks.reduce((sum,chunk)=>sum+chunk.compressedBytes,0);
       for(const chunk of metadata.chunks){
         if(!/^grmhd3d-\d+-[0-9a-f]{12}\.f32\.gz$/.test(chunk.file)||chunk.offset!==offset||!Number.isInteger(chunk.bytes)||chunk.bytes<=0||offset+chunk.bytes>metadata.bytes)throw new Error("Invalid GRMHD chunk manifest");
-        const block=await readBlock(chunk.file);
-        if(block.byteLength!==chunk.bytes)throw new Error("Incomplete GRMHD chunk");
+        const block=destination.subarray(offset,offset+chunk.bytes),reader=(await readBlock(chunk.file)).getReader();
+        let filled=0;
+        for(let part=await reader.read();!part.done;part=await reader.read()){
+          if(filled+part.value.length>chunk.bytes)throw new Error("Oversized GRMHD chunk");
+          block.set(part.value,filled);filled+=part.value.length;
+          const loaded=received+filled/chunk.bytes*chunk.compressedBytes;
+          if(loaded-reported>=2**20||filled===chunk.bytes){reported=loaded;onProgress?.({loaded,total});}
+        }
+        if(filled!==chunk.bytes)throw new Error("Incomplete GRMHD chunk");
         const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",block)),x=>x.toString(16).padStart(2,"0")).join("");
         if(digest!==chunk.sha256)throw new Error("GRMHD chunk integrity mismatch");
-        destination.set(new Uint8Array(block),offset);offset+=block.byteLength;
+        offset+=chunk.bytes;received+=chunk.compressedBytes;
       }
       if(offset!==metadata.bytes)throw new Error("Incomplete GRMHD chunk manifest");
-    }else buffer=await readBlock(dataset+".f32.gz");
+    }else buffer=await new Response(await readBlock(dataset+".f32.gz")).arrayBuffer();
     if(buffer.byteLength!==metadata.bytes)throw new Error("Incomplete GRMHD movie");
     const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",buffer)),x=>x.toString(16).padStart(2,"0")).join("");
     if(digest!==metadata.sha256)throw new Error("GRMHD movie integrity mismatch");
@@ -159,18 +169,22 @@
     }
     return [fluid,velocity,magnetic];
   }
-  async function readVolume(metadata,signal){
+  async function readVolume(metadata,signal,onProgress){
     if(!moduleUrl||typeof Worker!=="function"){
-      const data=await readSimulationRecords("grmhd3d",metadata,signal);
+      const data=await readSimulationRecords("grmhd3d",metadata,signal,onProgress);
       return {metadata,fields:simulationFields(data.records,metadata)};
     }
-    const worker=new Worker(new URL("./grmhd3d-loader.js?v=d157243a11b0",moduleUrl));
+    const worker=new Worker(new URL("./grmhd3d-loader.js?v=9853cd18921c",moduleUrl));
     let cancel;
     try{
       return await new Promise((resolve,reject)=>{
         cancel=()=>reject(signal.reason);
         signal.addEventListener("abort",cancel,{once:true});
-        worker.onmessage=event=>event.data.error?reject(new Error(event.data.error)):resolve(event.data);
+        worker.onmessage=({data})=>{
+          if(data.progress)onProgress(data.progress);
+          else if(data.error)reject(new Error(data.error));
+          else resolve(data);
+        };
         worker.onerror=event=>reject(new Error(event.message||"3D GRMHD loader failed"));
         worker.postMessage({moduleUrl,metadata});
       });
@@ -232,22 +246,23 @@
     cachedSimulations.delete(dataset);
     entry.controller.abort();
   }
-  async function loadSimulation(dataset="grmhd-torus",checkCapacity){
+  async function loadSimulation(dataset="grmhd-torus",checkCapacity,onProgress){
     if(!["grmhd-torus","grmhd3d"].includes(dataset))throw new Error("Unknown GRMHD dataset");
     let entry=cachedSimulations.get(dataset);
     if(!entry){
       const controller=new AbortController();
-      entry={controller,users:0,metadata:readSimulationMetadata(dataset,controller.signal),data:null};
+      entry={controller,users:0,metadata:readSimulationMetadata(dataset,controller.signal),data:null,listeners:new Set()};
       cachedSimulations.set(dataset,entry);
     }
     if(dataset==="grmhd3d")entry.users++;
+    if(onProgress)entry.listeners.add(onProgress);
     const signal=entry.controller.signal;
     try{
       // Capacity belongs to the consumer's GL context, even on a cache hit.
       const metadata=await entry.metadata;
       signal.throwIfAborted();
       checkCapacity?.(metadata);
-      entry.data??=dataset==="grmhd3d"?readVolume(metadata,signal):readRadioHistory(metadata,signal);
+      entry.data??=dataset==="grmhd3d"?readVolume(metadata,signal,progress=>entry.listeners.forEach(notify=>notify(progress))):readRadioHistory(metadata,signal);
       return await entry.data;
     }catch(error){
       // The small 2D history stays cached on success. Volume users release

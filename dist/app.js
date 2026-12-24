@@ -12,6 +12,10 @@
   const astrophysics = globalThis.BlackHoleAstrophysics;
   const navigation = globalThis.BlackHoleNavigation;
   const flightStatus = document.querySelector("#flight-status");
+  const loadProgress = document.querySelector("#load-progress");
+  const loadBar = document.querySelector("#load-bar");
+  const loadAmount = document.querySelector("#load-amount");
+  const cancelLoad = document.querySelector("#cancel-load");
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const startupScene="afterglow";
   // First load and selecting the same scene use one camera and source model.
@@ -42,6 +46,7 @@
   let contextLost = false;
   let linkTimer = 0;
   let imageRequested = false;
+  let volumeReturn = null;
   let size = { width: 1, height: 1, dpr: 1, scale: 1 };
   // Start at full idle speed unless the system requests no automatic camera motion.
   let driftAngle = 0, driftRate = reducedMotion.matches?0:1, driftUntil = null;
@@ -143,7 +148,7 @@
 
   // The physical path integrates evolving fluid emission along the entire ray.
   function createWebGLRenderer() {
-    const engine=globalThis.BlackHolePhysicalRenderer.create({canvas,state,onNeedsFrame:requestRender,onStatus:message=>{status.textContent=message;},onDatasetReady(dataset,metadata){
+    const engine=globalThis.BlackHolePhysicalRenderer.create({canvas,state,onNeedsFrame:requestRender,onStatus:message=>{status.textContent=message;},onDataProgress:updateLoadProgress,onDatasetReady(dataset,metadata){
       if(dataset==="grmhd3d"&&astrophysics.model(state).dataset===dataset)state.nativeObservationStart=metadata.observationStart;
     }});
     return engine && {...engine,draw:seconds=>engine.draw(size,seconds)};
@@ -451,6 +456,7 @@
       flightStatus.textContent=message;
       flightStatus.hidden=!message;
     }
+    updateLoadProgress();
     updateSampleReadout();
     updateSolverReadout(movie,renderer.metrics);
     if(movie&&renderer.metrics?.movieEnded&&!state.paused){
@@ -460,6 +466,17 @@
     }
     // Interior observers still receive light. No cinematic opacity parks them.
     if((moving||!state.paused)&&!document.hidden&&!contextLost&&!frame)frame=requestAnimationFrame(animate);
+  }
+  // Kept out of the live region: a long download would otherwise be read aloud
+  // at every step. The native progress element still reports its value.
+  function updateLoadProgress() {
+    const metrics=renderer.metrics,loading=Boolean(renderer.physical&&astrophysics.scenes[state.scene].flow==="grmhd3d"&&metrics.dataStatus==="loading");
+    if(!loading&&!loadProgress.hidden&&document.activeElement===cancelLoad)canvas.focus();
+    loadProgress.hidden=!loading;
+    if(!loading)return;
+    const {loaded,total}=metrics.dataProgress||{loaded:0,total:0},mebibytes=bytes=>(bytes/2**20).toFixed(0);
+    loadBar.value=total?loaded/total:0;
+    loadAmount.textContent=loaded<total||!total?(total?`${mebibytes(loaded)} / ${mebibytes(total)} MiB`:"正在连接"):"正在准备画面";
   }
   function saveImage(model) {
     imageRequested=false;
@@ -851,6 +868,8 @@
     const resuming=patch.falling===true&&!restartCamera&&Number.isFinite(state.flightRadius)&&Number.isFinite(state.flightLens);
     if(restartCamera){state.falling=false;state.flightRadius=null;state.flightLens=null;state.flightStartRadius=null;}
     const becamePaused=!state.paused&&next.paused;
+    // Cancelling the large volume download returns to the view it replaced.
+    if(candidate.flow==="grmhd3d"&&astrophysics.scenes[state.scene].flow!=="grmhd3d")volumeReturn=Object.fromEntries(["scene",...sharedKeys].map(key=>[key,state[key]]));
     Object.assign(state,patch);
     // Yaw and accumulated drift both rotate the camera. Reset them together
     // after validation, and snap the eased lens back to its initial framing.
@@ -948,6 +967,7 @@
     const top=button.dataset.preset==="top";applySettings({tilt:top?78:18,zoom:top ? .9 : 1,yaw:0},top?"已切换至俯瞰视角。":"已切换至电影视角。");
   }));
   galaxy.addEventListener("click",()=>applySettings({galaxy:!state.galaxy}));
+  cancelLoad.addEventListener("click",()=>applySettings(volumeReturn||{scene:startupScene},"已取消三维数据下载，回到之前的场景。"));
   document.getElementById("save-image").addEventListener("click",()=>{imageRequested=true;requestRender();});
   const copyButton=document.getElementById("copy-link");
   copyButton.disabled=!renderer.physical;

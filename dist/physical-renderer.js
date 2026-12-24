@@ -3,7 +3,7 @@
 (() => {
   // The renderer is also hosted by verification pages outside dist/.
   const rendererUrl=typeof document!=="undefined"?document.currentScript?.src:null;
-  function create({canvas,state,onNeedsFrame,onStatus,onDatasetReady,verification={}}) {
+  function create({canvas,state,onNeedsFrame,onStatus,onDatasetReady,onDataProgress,verification={}}) {
     const gl=canvas.getContext("webgl2",{alpha:false,antialias:false,powerPreference:"high-performance"});
     if(!gl||!gl.getExtension("EXT_color_buffer_float"))return null;
     const R=globalThis.BlackHoleRelativity,A=globalThis.BlackHoleAstrophysics,P=globalThis.BlackHolePlasma;
@@ -24,7 +24,7 @@
     // every cell has 12 values. Only the legacy continuation is fixed at 64²;
     // native 3D history obtains all spatial dimensions from its manifest.
     const MAX_FLUID_FRAMES=169,MAX_DYNAMIC_SLOTS=128,HISTORY_WIDTH=64,HISTORY_CELLS=HISTORY_WIDTH*HISTORY_WIDTH,RECORD_COMPONENTS=12,RGBA_COMPONENTS=4;
-    const metrics={mode:"webgl2-volume-grrt",frames:0,geodesicBuilds:0,traceWidth:0,traceHeight:0,traceQuality:"interactive",raySamples:0,unfinishedRays:0,invalidRays:0,observerDistance:80,observerKind:"infall",horizonFade:0,stokes:true,timeDependent:true,fluid:"thermal",dataStatus:"idle",frameMs:0,sourceParticles:0,historyEndTime:800,latestSimulationTime:800,observationTime:null,solverProgressTime:800,solverStepRate:0,continuationStatus:"idle",cacheSlots:MAX_DYNAMIC_SLOTS,historyMissing:false};
+    const metrics={mode:"webgl2-volume-grrt",frames:0,geodesicBuilds:0,traceWidth:0,traceHeight:0,traceQuality:"interactive",raySamples:0,unfinishedRays:0,invalidRays:0,observerDistance:80,observerKind:"infall",horizonFade:0,stokes:true,timeDependent:true,fluid:"thermal",dataStatus:"idle",dataProgress:null,frameMs:0,sourceParticles:0,historyEndTime:800,latestSimulationTime:800,observationTime:null,solverProgressTime:800,solverStepRate:0,continuationStatus:"idle",cacheSlots:MAX_DYNAMIC_SLOTS,historyMissing:false};
     const vertex=`#version 300 es
       layout(location=0) in vec2 aPosition;out vec2 vUv;
       void main(){vUv=aPosition*.5+.5;gl_Position=vec4(aPosition,0.,1.);}
@@ -1653,7 +1653,7 @@
       }
       const serial=++simulationSerial;simulationKey=dataset;simulation=null;continuation?.destroy();continuation=null;
       discardFluidTextures();historyFrameCount=0;fluidLayerCount=1;dynamicFrames.clear();invalidateFluidFrameCache();
-      metrics.dataStatus="loading";metrics.dataError=null;metrics.grmhdResolution=null;metrics.grmhdFrames=0;metrics.nativeDiagnostics=null;metrics.continuationStatus="loading";onStatus?.(dataset==="grmhd3d"?"正在校验和载入原生三维 GRMHD 快照…":"正在载入热流历史与持续求解器。");
+      metrics.dataStatus="loading";metrics.dataProgress=null;metrics.dataError=null;metrics.grmhdResolution=null;metrics.grmhdFrames=0;metrics.nativeDiagnostics=null;metrics.continuationStatus="loading";onStatus?.(dataset==="grmhd3d"?"正在校验和载入原生三维 GRMHD 快照…":"正在载入热流历史与持续求解器。");
       const layerLimit=gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS);
       loading=P.loadSimulation(dataset,metadata=>{
         if(disposed||serial!==simulationSerial)throw new Error("Superseded GRMHD load");
@@ -1664,6 +1664,9 @@
           throw new Error(metrics.dataError);
         }
         if(metadata.spin!==m.spin||metadata.charge!==m.charge)throw new Error("GRMHD dataset and selected metric disagree");
+      },progress=>{
+        if(disposed||serial!==simulationSerial)return;
+        metrics.dataProgress=progress;onDataProgress?.();
       }).then(async data=>{
         if(disposed||serial!==simulationSerial)return;
         const {metadata,records}=data,[nr,nt,np=1]=metadata.resolution;
