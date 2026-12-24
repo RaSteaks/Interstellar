@@ -6,10 +6,11 @@
 node checks/run.cjs
 ```
 
-默认 `core` 执行下表的五个检查。输出与失败日志保存在 `verification/checks/`；可直接运行其中一个脚本。数据或求解器变更才运行对应分组，也可组合运行 `node checks/run.cjs core data solver`。
+默认 `core` 执行下表的六个检查。输出与失败日志保存在 `verification/checks/`；可直接运行其中一个脚本。数据或求解器变更才运行对应分组，也可组合运行 `node checks/run.cjs core data solver`。
 
 | 分组 / 文件 | 唯一职责 |
 | --- | --- |
+| core · `asset-hashes.cjs` | 页面与脚本中的 `?v=` 指纹等于对应文件的内容哈希，页面脚本和样式都带指纹 |
 | core · `physical-core.cjs` | 当前科学核心：时空、光谱、传输、世界线、绕行视角下的光线捕获宽度、偏振屏幕、二维数据完整性、射电曝光表来源、磁化率上限与插值；包含原 orbital / screen 数值检查 |
 | core · `render-physics.cjs` | 历史数值基准与 Canvas 共用物理：光线、盘面、坠落粒子；不检查旧 GPU 着色器的源码结构 |
 | core · `navigation.cjs` | 缩放映射、手势输入、去重、缓动和漂移步进 |
