@@ -2541,7 +2541,7 @@
       continuation?.setActive(Boolean(value));
     }
     function dispose(){if(disposed)return;disposed=true;releaseVolume();if(bandFence)gl.deleteSync(bandFence);bandFence=null;band=null;clearTimeout(timer);clearTimeout(gpuPollTimer);clearTimeout(diagnosticTimer);frames.forEach(deleteJob);frames.length=0;continuation?.destroy();gpuJobs.forEach(deleteJob);gpuJobs.length=0;discardTarget();glowLevels.forEach(level=>{deleteTarget(level.down);deleteTarget(level.up);});glowLevels=[];Object.values(skyTargets).forEach(deleteTarget);skyTargets={};textures.forEach(t=>gl.deleteTexture(t));textures.clear();metrics.registeredTextures=0;resources.reverse().forEach(f=>f());}
-    return {kind:"webgl",physical:true,metrics,count:()=>metrics.raySamples,draw,resetSimulation,setSolverActive,refine(){refinementDue=true;onNeedsFrame();},dispose,
+    return {kind:"webgl",physical:true,metrics,count:()=>metrics.raySamples,draw,resetSimulation,setSolverActive,refine(){refinementDue=true;onNeedsFrame();},recomposite(){displayKey="";},dispose,
       // Full synchronous test readback intentionally waits for GPU completion;
       // production diagnostics above never issue a blocking typed-array read.
       // Raw readback remains a single-ray scientific oracle. Display readback

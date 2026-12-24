@@ -41,6 +41,7 @@
   let lastTime = 0;
   let contextLost = false;
   let linkTimer = 0;
+  let imageRequested = false;
   let size = { width: 1, height: 1, dpr: 1, scale: 1 };
   // Start at full idle speed unless the system requests no automatic camera motion.
   let driftAngle = 0, driftRate = reducedMotion.matches?0:1, driftUntil = null;
@@ -429,7 +430,12 @@
         if(surface.width!==size.width)surface.width=size.width;
         if(surface.height!==size.height)surface.height=size.height;
       }
+      if(imageRequested)renderer.recomposite?.();
+      const composites=renderer.metrics?.composites;
       renderer.draw(elapsed);
+      // The drawing buffer is only readable in the task that filled it. A
+      // trace split over several frames keeps the request until it lands.
+      if(imageRequested&&(!renderer.physical||renderer.metrics.composites!==composites))saveImage(observationModel);
     }
     catch(error){
       // WebGL can lose the context during an allocation, before dispatching
@@ -454,6 +460,19 @@
     }
     // Interior observers still receive light. No cinematic opacity parks them.
     if((moving||!state.paused)&&!document.hidden&&!contextLost&&!frame)frame=requestAnimationFrame(animate);
+  }
+  function saveImage(model) {
+    imageRequested=false;
+    const time=model.recorded?renderer.metrics.observationTime:state.time*8;
+    const name=`interstellar-${state.scene}-t${Math.round(time??0)}.png`;
+    activeCanvas().toBlob(blob=>{
+      if(!blob){status.textContent="未能生成图片，请重试。";return;}
+      const link=document.createElement("a"),url=URL.createObjectURL(blob);
+      link.href=url;link.download=name;link.click();
+      // Safari reads the object URL after the click has returned.
+      setTimeout(()=>URL.revokeObjectURL(url),60000);
+      status.textContent=`已保存当前画面：${name}`;
+    },"image/png");
   }
   function observationMessage(model,flight) {
     if(model.diskTemperature&&renderer.metrics?.turbulenceStatus==="error")return "湍流数据未能加载，已改用平滑薄盘模型。刷新可重试。";
@@ -929,6 +948,7 @@
     const top=button.dataset.preset==="top";applySettings({tilt:top?78:18,zoom:top ? .9 : 1,yaw:0},top?"已切换至俯瞰视角。":"已切换至电影视角。");
   }));
   galaxy.addEventListener("click",()=>applySettings({galaxy:!state.galaxy}));
+  document.getElementById("save-image").addEventListener("click",()=>{imageRequested=true;requestRender();});
   const copyButton=document.getElementById("copy-link");
   copyButton.disabled=!renderer.physical;
   copyButton.addEventListener("click",async()=>{

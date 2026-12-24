@@ -31,8 +31,8 @@
     <!-- The continuation coordinator stays separate so finite-history fallback remains testable. -->
     <script src="./grmhd-continuation.js?v=21d6abd20a2e" defer></script>
     <!-- Refresh content hashes after shader or sampler edits so deployments load the matching render paths. -->
-    <script src="./physical-renderer.js?v=8dabf14eb70b" defer></script>
-    <script src="./app.js?v=3baade803c1f" defer></script>
+    <script src="./physical-renderer.js?v=1a9cdb1e8168" defer></script>
+    <script src="./app.js?v=d1cc3fdf79d3" defer></script>
   </head>
   <body>
     <main class="scene" id="scene" aria-label="黑洞观测站">
@@ -145,7 +145,7 @@
                 </div>
                 <div class="parameter"><div class="parameter-head"><label id="exposure-label" for="exposure" title="双击恢复预设值">曝光</label></div><div class="parameter-input"><input id="exposure" type="range" min="0.05" max="5" value="1" step="0.05" /><span class="value-field"><input id="exposure-value" type="number" inputmode="decimal" min="0.05" max="5" step="0.05" value="1.00" aria-labelledby="exposure-label" /><span class="unit" aria-hidden="true">×</span></span></div></div>
                 <div class="parameter"><div class="parameter-head"><label id="density-label" for="density" title="双击恢复预设值">光线采样预算</label><output id="density-value" for="density">均衡 · 128,000</output></div><input id="density" type="range" min="16000" max="384000" value="128000" step="16000" aria-describedby="density-help" /><p id="density-help" class="control-help">档位越高，画面越细，也越耗 GPU。读数显示主网格光线数，边缘补采样另计。</p></div>
-                <div class="segmented share-tools" role="group" aria-label="保存与分享"><button id="copy-link" type="button">复制链接</button></div>
+                <div class="segmented share-tools" role="group" aria-label="保存与分享"><button id="save-image" type="button">保存图片</button><button id="copy-link" type="button">复制链接</button></div>
               </div>
             </details>
 
