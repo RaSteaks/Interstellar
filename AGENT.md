@@ -1,10 +1,24 @@
 # Interstellar 项目方案
 
+## 加载、分享、三维数据与渲染器拆分（2026-12-25）
+
+在分支 `feat/remaining-optimizations` 完成，每项单独提交，未推送、未发布。射电场景的数据、求解器、播放与画面不变：拆分前后全部射电视角的原始读回与最终画面逐位相同。
+
+- **启动**：`BlackHolePhysicalRenderer.precompile(canvas)` 先提交全部着色器，用 `KHR_parallel_shader_compile` 轮询，页面脚本在 `start()` 里等编译完成后才建渲染器。Chromium 冷启动最长停顿 535→约 142 ms，WebKit 687–954→256–314 ms；Firefox 没有该扩展，保持约 480 ms。
+- **三维数据**：`grmhd3d-*` 改为紧凑编码（下载 164.4→52.4 MiB，纹理 189→94.5 MiB），由 `tools/generate-grmhd3d.py --encode-only` 从 `checks/reference/grmhd3d/` 的 float32 记录逐字节复现；`grmhd3d-data.cjs` 逐格对照两者。12 个视角的总通量最多差 0.0083%，NRMSE 最多 0.143%。下载有进度、可取消，取消后回到原场景与视角。
+- **求解器**：Wasm 1,731 KB→35 KB，60 个快照逐位相同，不再含本机路径。
+- **分享与保存**：设置写入地址栏 `#` 片段并可复制链接，不含播放时刻与采样预算；没写的项按首次打开的默认值恢复。PNG 取当前合成画面，与屏幕逐像素相同。
+- **帧率**：空闲自动播放在高刷新率屏幕上按约 60 fps 绘制（`AMBIENT_FRAME_MS`），拖动与动画不受限。间隔取整数个刷新周期，因此 90/144 Hz 屏幕为 90/72 fps。
+- **渲染器拆分**：`physical-renderer.js` 只留绘制与资源生命周期；着色器在 `renderer-shaders.js`，数据载入与求解器在 `renderer-data.js`，GPU 计时与采样预算在 `renderer-budget.js`。四个脚本按此依赖顺序由 `index.html` 载入。改动为机械搬移，33 组原始读回与 33 组最终画面逐位相同。
+- **检查**：`core` 新增 `asset-hashes.cjs`，核对每个 `?v=` 指纹；浏览器检查可用 `SIMULATION_BROWSER` 选 webkit、firefox、chromium。新增 `share-browser.cjs` 与 `volume-loading-browser.cjs`。浏览器检查一次只跑一组：GPU 被占用时 `grmhd3d-browser.cjs` 的单次 4096 步参照会超时变黑。
+
+未做：射电场景 t>800 的真实历史（按用户要求暂缓）。未核实：真机 Safari 与 iPhone、VoiceOver 实听、社交平台卡片（`og:image` 仍是相对路径）、线上部署。Cloudflare 构建命令需在后台设为 `node checks/run.cjs core data`。
+
 ## 射电显示、静止细化与三维资源（2026-12-23）
 
 停稳后的完整 Stokes 片元追踪和边缘细化逐带提交。近视界改用 16,000 条光线一带，WebKit 银河系中心 12 倍完整停稳实测 7.59–8.18 秒。播放按栅栏完成间隔选择光线网格。三维解码按使用者计数，上传后释放内存副本，切走后已完成的纹理最多保留 15 秒。二维射电强度按观测时刻和倾角查表，σ 上限改为 1，三维保留 50。下落仍使用静止观察者的曝光表。
 
-本地 WebKit 三个射电场景各五轮缩放未记录上下文丢失，分带与整幅的辐射和 Stokes 对照差异为零。生成器从原始历史复算 9,540 个表值，最大差异 0 EV。未测真实 Safari 和 iPhone，未发布。
+本地 WebKit 三个射电场景各五轮缩放未记录上下文丢失，分带与整幅的辐射和 Stokes 对照差异为零。生成器从原始历史复算 9,540 个表值，最大差异 0 EV。未测真实 Safari 和 iPhone。已随 3e8abf1 推送到 main，线上效果未核实。
 
 ## 控制面板改进（2026-12-06）
 
