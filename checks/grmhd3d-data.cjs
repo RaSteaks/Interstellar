@@ -32,7 +32,8 @@ assert.equal(bytes.byteLength,metadata.bytes);assert.equal(hash(bytes),metadata.
 const [nr,nt,np]=metadata.resolution,cells=nr*nt*np,records=new Float32Array(bytes.buffer,bytes.byteOffset,bytes.byteLength/4);
 assert.equal(records.length,cells*metadata.times.length*12);assert.ok(records.every(Number.isFinite));
 assert.ok(metadata.maxDivB<1e-8&&metadata.maxVelocityNormError<1e-8&&metadata.maxMagneticOrthogonalityError<1e-8);
-const energyAmplification=Math.max(...metadata.nativeHistory.map(row=>Math.abs(row['tot-E'])))/Math.abs(metadata.nativeHistory[0]['tot-E']);assert.ok(energyAmplification<2,'Pointwise invariants do not excuse native energy runaway');
+const history=JSON.parse(fs.readFileSync(path.join(__dirname,'reference/grmhd3d-history.json')));assert.equal(history.datasetSha256,metadata.sha256);
+const energyAmplification=Math.max(...history.rows.map(row=>Math.abs(row['tot-E'])))/Math.abs(history.rows[0]['tot-E']);assert.ok(energyAmplification<2,'Pointwise invariants do not excuse native energy runaway');
 assert.ok(metadata.initialMRIQuality.massWeightedQtheta>=10&&metadata.initialMRIQuality.massFractionQthetaAtLeast6>.9);
 let densityDifference=0,densityNorm=0,velocityChange=0,magneticChange=0;
 const last=(metadata.times.length-1)*cells*12;

@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "https://github.com/PrincetonUniversity/athena.git"
 COMMIT = "053bc738d5c85dac717326b4338b34c7db4e715d"
 CONFIG = ROOT / "tools/grmhd3d/athinput.torus"
+HISTORY = ROOT / "checks/reference/grmhd3d-history.json"
 PATCH = ROOT / "tools/grmhd3d/athena.patch"
 EOS_PATCH = ROOT / "tools/grmhd3d/eos-failure.patch"
 COMPONENTS = ["log_rho", "log_internal_energy", "b_squared", "reserved",
@@ -262,7 +263,7 @@ def pack(run, output, source_info, minimum_time=400, max_frames=32):
         "maxDivB": maxima["divB"], "maxRelativeDivB": maxima["relative_divB"],
         "maxVelocityNormError": maxima["velocity_norm_error"],
         "maxMagneticOrthogonalityError": maxima["magnetic_orthogonality_error"],
-        "frameDiagnostics": summaries, "nativeHistory": rows,
+        "frameDiagnostics": summaries,
         "maxKillingEnergyAmplification": amplification,
         "initialMRIQuality": quality,
         "initialConditions": {key: parameters["problem"][key] for key in ["r_edge", "r_peak", "field_config", "pot_amp", "pert_amp", "pert_kr", "pert_kz"]},
@@ -301,6 +302,10 @@ def pack(run, output, source_info, minimum_time=400, max_frames=32):
     temporary_meta = output / "grmhd3d.json.tmp"
     temporary_meta.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n")
     temporary_meta.replace(output / "grmhd3d.json")
+    # The dense native time series only supports the energy check, so it stays
+    # outside the published site and names the dataset it belongs to.
+    history_path = HISTORY if output.resolve() == ROOT / "dist/data" else output / HISTORY.name
+    history_path.write_text('{"datasetSha256":"%s","rows":[\n%s\n]}\n' % (metadata["sha256"], ",\n".join(json.dumps(row) for row in rows)))
     return metadata
 
 

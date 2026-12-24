@@ -5,3 +5,4 @@ verification/
 .wrangler/
 *.tar.gz
 anime/
+__pycache__/

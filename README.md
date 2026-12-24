@@ -175,7 +175,7 @@ python3 tools/build-grmhd-runtime.py
 | `dist/app.js` | 共享状态、参数校验与原子应用、页面生命周期与可见性、空闲绕转抑制，以及可选的 `document.modelContext` 工具注册（实验性接口，注册失败即跳过） |
 | `dist/navigation.js` | 统一 Pointer／Wheel／GestureEvent 手势、缩放边界、镜头缓动、空闲绕转步进 |
 | `dist/physics.js` | Canvas 兼容投影与历史基准共用的物理核心，粒子只在进入兼容模式后生成 |
-| `dist/geodesics.js`、`dist/raytracer.js` | 保留的历史基准，首页不加载 |
+| `checks/reference/` | 历史测地线基准（`geodesics.js`、`raytracer.js`）与三维求解器的完整时间序列，不随网站发布 |
 | `tools/generate-grmhd.py` | 可复现地生成并打包 GRMHD 片段与元数据 |
 | `dist/notices.txt` | 参考来源与第三方许可 |
 

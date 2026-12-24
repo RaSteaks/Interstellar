@@ -3,7 +3,7 @@ const vm=require('node:vm');
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const context={};
-for(const file of ['physics.js','geodesics.js'])vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../dist',file),'utf8'),context);
+for(const file of ['../dist/physics.js','reference/geodesics.js'])vm.runInNewContext(fs.readFileSync(path.join(__dirname,file),'utf8'),context);
 const p=context.BlackHolePhysics,g=context.BlackHoleGeodesics;
 
 // Analytic limits and finite-temperature conditions are independent of image styling.

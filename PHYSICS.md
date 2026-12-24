@@ -1,6 +1,6 @@
 # 当前黑洞模型与科学依据
 
-本文件描述 2026-10-05 的有限体积辐射版本。`dist/physical-renderer.js` 是现代浏览器的实际路径；原 `geodesics.js` / `raytracer.js` 保留为历史基准，Canvas 是明确标注的粒子投影。原先“零厚度、两个发光交点、快速光照、视界演示渐黑”的说明不再适用于现代路径。
+本文件描述 2026-10-05 的有限体积辐射版本。`dist/physical-renderer.js` 是现代浏览器的实际路径；原 `checks/reference/geodesics.js` / `raytracer.js` 保留为历史基准，Canvas 是明确标注的粒子投影。原先“零厚度、两个发光交点、快速光照、视界演示渐黑”的说明不再适用于现代路径。
 
 ## 八项改进与边界
 
