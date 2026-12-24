@@ -3,9 +3,13 @@
 (() => {
   // The renderer is also hosted by verification pages outside dist/.
   const rendererUrl=typeof document!=="undefined"?document.currentScript?.src:null;
-  function create({canvas,state,onNeedsFrame,onStatus,onDatasetReady,onDataProgress,verification={}}) {
+  // Programs submitted by precompile() wait here for create() on that context.
+  const submitted=new WeakMap();
+  function create({canvas,state,onNeedsFrame,onStatus,onDatasetReady,onDataProgress,verification={}},submitOnly=false) {
     const gl=canvas.getContext("webgl2",{alpha:false,antialias:false,powerPreference:"high-performance"});
     if(!gl||!gl.getExtension("EXT_color_buffer_float"))return null;
+    const parallel=submitOnly?gl.getExtension("KHR_parallel_shader_compile"):null;
+    if(submitOnly&&!parallel)return null;
     const R=globalThis.BlackHoleRelativity,A=globalThis.BlackHoleAstrophysics,P=globalThis.BlackHolePlasma;
     const floatLinear=Boolean(gl.getExtension("OES_texture_float_linear"));
     const gpuTimer=verification.disableTimers?null:gl.getExtension("EXT_disjoint_timer_query_webgl2");
@@ -1399,7 +1403,7 @@
       gl.shaderSource(shader,source);gl.compileShader(shader);
       return shader;
     }
-    function linkPrograms(vertexSource,fragments,varyings){
+    function submitPrograms(vertexSource,fragments,varyings){
       const vs=compile(gl.VERTEX_SHADER,vertexSource);
       const pending=Object.entries(fragments).map(([name,source])=>{
         const p=gl.createProgram(),fs=compile(gl.FRAGMENT_SHADER,source);
@@ -1408,6 +1412,9 @@
         gl.linkProgram(p);
         return {name,p,fs};
       });
+      return {vs,pending};
+    }
+    function linkPrograms({vs,pending}){
       const result={};
       try{
         for(const {name,p,fs} of pending){
@@ -1439,7 +1446,7 @@
     const integratedKernel=verification.forceUnseededBS?rayKernel.replace("stepBSSeeded(x,p,time,energy,uSpin,uCharge,h,rayDx,rayDp,nx,np,nt,error,m,rayDx,rayDp);","stepBS(x,p,time,energy,uSpin,uCharge,h,nx,np,nt,error);seedBS(nx,np,energy,uSpin,uCharge,m,rayDx,rayDp);"):rayKernel;
     const filteredFragment=source=>floatLinear?source:source.replace("#version 300 es","#version 300 es\n#define MANUAL_IMAGE_FILTER");
     const sampledKernel=floatLinear?integratedKernel:integratedKernel.replace("#version 300 es","#version 300 es\n#define DISK_MANUAL_INTERPOLATION\n#define MANUAL_IMAGE_FILTER");
-    const {traceProgram,scalarProgram,displayProgram,glowPrefilterProgram,glowDownProgram,glowUpProgram,skyProgram,skyBakeProgram,accumulateProgram,resolveProgram}=linkPrograms(vertex,{
+    const imagePrograms=submitted.get(gl)||submitPrograms(vertex,{
       traceProgram:sampledKernel,
       scalarProgram:sampledKernel.replace("#version 300 es","#version 300 es\n#define THERMAL_SCALAR"),
       displayProgram:filteredFragment(display),
@@ -1447,6 +1454,12 @@
       skyProgram:filteredFragment(skyComposite),skyBakeProgram:skyNoiseBake,
       accumulateProgram:accumulate,resolveProgram:resolve
     });
+    if(submitOnly){
+      submitted.set(gl,imagePrograms);
+      return ()=>imagePrograms.pending.every(({p})=>gl.getProgramParameter(p,parallel.COMPLETION_STATUS_KHR));
+    }
+    submitted.delete(gl);
+    const {traceProgram,scalarProgram,displayProgram,glowPrefilterProgram,glowDownProgram,glowUpProgram,skyProgram,skyBakeProgram,accumulateProgram,resolveProgram}=linkPrograms(imagePrograms);
     let volumeProgram=null,rayBuffers=null;
     // Two 3 MiB buffers bound both memory and the longest individual draw.
     // Each transform-feedback record is 12 vec4s in vertex location order,
@@ -1479,7 +1492,7 @@
       try{
         const buffers=[createRayBuffer(),createRayBuffer()];
         const pointKernel=sampledKernel.replace("#version 300 es","#version 300 es\n#define VOLUME_POINTS");
-        const program=linkPrograms(pointKernel,{volume:volumeOutput},rayVaryings).volume;
+        const program=linkPrograms(submitPrograms(pointKernel,{volume:volumeOutput},rayVaryings)).volume;
         rayBuffers=buffers;
         volumeProgram=program;
       }catch(error){
@@ -1960,7 +1973,9 @@
         // diagnostics are version-specific; wait for their fence before reuse.
         if(job.query)ready=disjoint||gl.getQueryParameter(job.query,gl.QUERY_RESULT_AVAILABLE);
         else {const status=gl.clientWaitSync(job.fence,0,0);ready=status!==gl.TIMEOUT_EXPIRED;if(status===gl.WAIT_FAILED)job.failed=true;}
-        if(!ready)continue;
+        // Reading a buffer also waits for later passes of the same frame to be
+        // decoded, including their first pipeline build. Let them finish first.
+        if(!ready||(job.kind==="diagnostic"&&!job.failed&&frames.some(entry=>entry.frame<=job.frame)))continue;
         // Every asynchronous result belongs to exactly one float-buffer render.
         // A camera/physics/quality change makes all older diagnostics obsolete.
         if(!job.failed){
@@ -2557,5 +2572,8 @@
         const outputs=[0,1,2].map(i=>averaged&&i<2?read(accumulationTargets[accumulationIndex],i):read(target,i)),sky=skyDeferred?(averaged?read(accumulationTargets[accumulationIndex],2):read(target,3)):null;
         gl.readBuffer(gl.COLOR_ATTACHMENT0);gl.bindFramebuffer(gl.FRAMEBUFFER,null);diagnosticMetrics(outputs[2],renderVersion,state.time);return {width:target.width,height:target.height,renderVersion,samples:averaged?progressiveSamples:1,radiance:outputs[0],stokes:outputs[1],diagnostic:outputs[2],skyDeferred,sky};}};
   }
-  globalThis.BlackHolePhysicalRenderer=Object.freeze({create});
+  // Submit the shaders and return a check that never blocks. Browsers without
+  // parallel compilation get null and let create() wait for the driver.
+  const precompile=canvas=>create({canvas},true);
+  globalThis.BlackHolePhysicalRenderer=Object.freeze({create,precompile});
 })();

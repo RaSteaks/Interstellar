@@ -1,6 +1,7 @@
 "use strict";
 
 (() => {
+ function start() {
   const canvas = document.querySelector("#cosmos");
   const scene = document.querySelector("#scene");
   const shell = document.querySelector("#control-shell");
@@ -1022,6 +1023,8 @@
     requestAnimationFrame(syncPanelLayout);
     markDriftInteraction();
   });
+  // The disclosure works natively while shaders compile; catch up if it was used.
+  if(shell.open)shell.dispatchEvent(new Event("toggle"));
   // The shortcut sheet is a native modal dialog; browsers without it keep the canvas help text.
   const shortcutsButton=document.getElementById("shortcuts-open");
   shortcutsButton.hidden=typeof shortcuts.showModal!=="function";
@@ -1123,4 +1126,13 @@
     window.addEventListener("hashchange",()=>{gestures.cancel();openLink(true);});
   }
   resize();
+ }
+ // Shader compilation is the longest startup step. Let the driver finish it
+ // while the page stays responsive, then build the renderer from its result.
+ // Timers, unlike animation frames, also advance in a background tab.
+ let compiled=null;
+ try{compiled=globalThis.BlackHolePhysicalRenderer?.precompile?.(document.querySelector("#cosmos"));}
+ catch(error){console.warn("Parallel shader compilation unavailable.",error);}
+ const wait=()=>{if(compiled())start();else setTimeout(wait,8);};
+ if(compiled)wait();else start();
 })();

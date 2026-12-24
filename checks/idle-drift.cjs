@@ -8,7 +8,7 @@ const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-10,`${actua
 
 // Run the production app and gesture handlers with a controllable clock. Only the
 // DOM and GPU are doubles; no drift or interaction-state logic is copied here.
-function fixture(reduced=false,hash=''){
+function fixture(reduced=false,hash='',compiling=0){
  let now=0,nextId=1,state,drawn,refinements=0,draws=0,rate=60;const frames=new Map(),timers=new Map(),nodes=new Map(),registry=new Map();
  const rendererMetrics={dataStatus:'ready',timingSource:'cpu-submit',grmhdResolution:[64,64],grmhdFrames:41,latestSimulationTime:800};
  class Target{
@@ -49,7 +49,7 @@ function fixture(reduced=false,hash=''){
  const context={document,window,console,AbortController,URLSearchParams,location,history,navigator:{},performance:{now:()=>now},ResizeObserver:class{observe(){}},
   requestAnimationFrame:handler=>{const id=nextId++;frames.set(id,handler);return id;},cancelAnimationFrame:id=>frames.delete(id),
   setTimeout:(handler,delay)=>{const id=nextId++;timers.set(id,{handler,at:now+delay});return id;},clearTimeout:id=>timers.delete(id),
-  BlackHolePhysicalRenderer:{create:options=>{state=options.state;return {kind:'webgl',physical:true,count:()=>state.density,draw(size){drawn=size;draws++;},refine(){refinements++;},metrics:rendererMetrics};}}
+  BlackHolePhysicalRenderer:{precompile:()=>compiling?()=>now>=compiling:null,create:options=>{state=options.state;return {kind:'webgl',physical:true,count:()=>state.density,draw(size){drawn=size;draws++;},refine(){refinements++;},metrics:rendererMetrics};}}
  };
  vm.createContext(context);
  // Use the real timelike camera/scene logic; only rasterization remains a double.
@@ -139,6 +139,11 @@ for(const width of [844,390]){
  assert.deepEqual([resizing.drawn().width,resizing.drawn().height],[width,844]);
  assert.deepEqual([resizing.surface.width,resizing.surface.height],[bufferWidth,bufferHeight]);
 }
+
+// While the driver compiles, nothing is built; startup then proceeds as usual.
+const deferred=fixture(false,'#scene=quasar',300);
+assert.equal(deferred.state(),undefined);deferred.advance(.25);assert.equal(deferred.state(),undefined);
+deferred.advance(.1);assert.equal(deferred.state().scene,'quasar');deferred.advance(1);assert.ok(deferred.draws()>50);
 
 // Ambient playback renders every other refresh of a 120 Hz display without
 // slowing the clock; a held pointer and a journey use every refresh.
