@@ -107,8 +107,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="interstellar-grmhd-runtime-") as build_dir:
         native_path = Path(build_dir) / "grmhd-runtime-native"
         wasm_path = SOLVER / "grmhd-runtime.wasm"
-        wasm_command = [args.rustc, "--target=wasm32-unknown-unknown", "-O", "--crate-type=cdylib", "-C", "panic=abort", "-o", str(wasm_path), str(ROOT / "tools" / "grmhd-runtime.rs")]
-        subprocess.run(wasm_command, check=True)
+        # Panic messages embed the source path as given. Compile from the
+        # repository root so the published file names no local directory.
+        wasm_command = [args.rustc, "--target=wasm32-unknown-unknown", "-O", "--crate-type=cdylib", "-C", "panic=abort", "-C", "strip=symbols", "-o", str(wasm_path), "tools/grmhd-runtime.rs"]
+        subprocess.run(wasm_command, check=True, cwd=ROOT)
         native_command = None
         if not args.skip_native:
             native_command = [args.rustc, "-O", "-C", "panic=abort", "-o", str(native_path), str(SOURCE)]
@@ -130,7 +132,7 @@ def main():
         "doublePrecision": True,
         "sharedMemory": False,
         "nativeCommand": ["rustc", "-O", "-C", "panic=abort", "-o", "<temporary>/grmhd-runtime-native", "tools/grmhd-runtime.rs"] if native_command else None,
-        "wasmCommand": ["rustc", "--target=wasm32-unknown-unknown", "-O", "--crate-type=cdylib", "-C", "panic=abort", "-o", "dist/solver/grmhd-runtime.wasm", "tools/grmhd-runtime.rs"],
+        "wasmCommand": ["rustc", "--target=wasm32-unknown-unknown", "-O", "--crate-type=cdylib", "-C", "panic=abort", "-C", "strip=symbols", "-o", "dist/solver/grmhd-runtime.wasm", "tools/grmhd-runtime.rs"],
         "stepMax": 2.0,
         "snapshotInterval": 20.0,
         "cacheSlots": 128,

@@ -150,7 +150,7 @@ python3 tools/build-grmhd-runtime.py
 
 > **安全上下文必需。** 二维射电场景首次使用时会下载 `dist/data/grmhd-torus.f32.gz`（7,193,290 字节，6.9 MiB）并按元数据校验 SHA-256，需要 `DecompressionStream` 与 `SubtleCrypto`，即安全上下文（`localhost` 或 https）。校验失败会在面板中报告，而不是静默降级。
 
-> **二维热流场景为按需加载。** 曝光表与历史同时加载。表不可用时保留原固定增益。首次播放还会加载 `dist/data/grmhd-torus.checkpoint.bin.gz`（359,400 字节）与 `dist/solver/grmhd-runtime.wasm`（1,731,097 字节）；检查点恢复失败、Worker 异常或 Wasm 加载失败会明确回退到 t=0–800 的有限播放，不会标称持续求解。
+> **二维热流场景为按需加载。** 曝光表与历史同时加载。表不可用时保留原固定增益。首次播放还会加载 `dist/data/grmhd-torus.checkpoint.bin.gz`（359,400 字节）与 `dist/solver/grmhd-runtime.wasm`（35,113 字节）；检查点恢复失败、Worker 异常或 Wasm 加载失败会明确回退到 t=0–800 的有限播放，不会标称持续求解。
 
 > **三维场景需要额外资源。** 页面先从清单读取方位单元数和快照数，检查 GPU 的数组纹理层数。当前 32 个方位单元、21 帧共需 672 层。层数充足后才下载历史分块，校验各块和完整数据的 SHA-256，并准备速度场。层数不足时，页面显示所需层数和设备上限。切走时取消未完成的加载。已载入的纹理在其他非 GRMHD 场景保留 15 秒，超时返回需要重新解码。
 

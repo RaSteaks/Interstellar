@@ -13,8 +13,8 @@
   "historySha256": "9dfa579351392521d326db0cf8200a7f9b81d233ac492b29268a715b76bdfd9f",
   "checkpointSha256": "c903690b67e6349146aa24ed8858607d6c5e30901b481b8d2a725ff083da9bd6",
   "compiler": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
-  "wasmSha256": "595230cc66ebc5e6c320a1375c171bc464a3f8b463db1c4ac42196910b0371a0",
-  "wasmBytes": 1731097,
+  "wasmSha256": "ae37ced5a61d210dfc15be8739e58f485f1e4152de7dbf8d5d2b231695708f71",
+  "wasmBytes": 35113,
   "doublePrecision": true,
   "sharedMemory": false,
   "nativeCommand": [
@@ -33,6 +33,8 @@
     "--crate-type=cdylib",
     "-C",
     "panic=abort",
+    "-C",
+    "strip=symbols",
     "-o",
     "dist/solver/grmhd-runtime.wasm",
     "tools/grmhd-runtime.rs"

@@ -1693,7 +1693,7 @@
           continuation=factory.create({
             historyEndTime:metrics.historyEndTime,
             workerUrl:new URL("./grmhd-worker.js?v=a230423bb1bd",rendererUrl||document.baseURI).href,
-            wasmUrl:"./solver/grmhd-runtime.wasm?v=595230cc66eb",
+            wasmUrl:"./solver/grmhd-runtime.wasm?v=ae37ced5a61d",
             checkpointUrl:"./data/grmhd-torus.checkpoint.bin.gz?v=cca0365c3cb7",
             checkpointSpec:{sha256:checkpoint?.sha256,time:checkpoint?.time,stateCount:checkpoint?.stateCount,boundaryRows:checkpoint?.boundaryRows,boundaryWidth:checkpoint?.boundaryWidth,cells:metadata.resolution?.[0]*metadata.resolution?.[1],components:metadata.components?.length},
             onReady:info=>{metrics.continuationStatus="ready";metrics.solverProgressTime=Math.max(metrics.solverProgressTime,info.time);metrics.solverDiagnosticNames=info.diagnosticNames||[];if(A.scenes[state.scene].flow==="grmhd")onStatus?.("热流检查点已恢复；播放会在后台分批推进。");onNeedsFrame();},
