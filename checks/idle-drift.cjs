@@ -8,7 +8,7 @@ const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-10,`${actua
 
 // Run the production app and gesture handlers with a controllable clock. Only the
 // DOM and GPU are doubles; no drift or interaction-state logic is copied here.
-function fixture(reduced=false){
+function fixture(reduced=false,hash=''){
  let now=0,nextId=1,state,drawn,refinements=0;const frames=new Map(),timers=new Map(),nodes=new Map(),registry=new Map();
  const rendererMetrics={dataStatus:'ready',timingSource:'cpu-submit',grmhdResolution:[64,64],grmhdFrames:41,latestSimulationTime:800};
  class Target{
@@ -45,7 +45,8 @@ function fixture(reduced=false){
  for(const [,id,attributes] of fs.readFileSync(path.join(dist,'index.html'),'utf8').matchAll(/<input id="([^"]+)"([^>]+)>/g)){
   for(const [,name,value] of attributes.matchAll(/(min|max|step|value)="([^"]+)"/g))node(id)[name]=value;
  }
- const context={document,window,console,AbortController,performance:{now:()=>now},ResizeObserver:class{observe(){}},
+ const location={hash,pathname:'/',search:'',href:''},history={state:null,replaceState(_,__,url){location.hash=url.startsWith('#')?url:'';}};
+ const context={document,window,console,AbortController,URLSearchParams,location,history,navigator:{},performance:{now:()=>now},ResizeObserver:class{observe(){}},
   requestAnimationFrame:handler=>{const id=nextId++;frames.set(id,handler);return id;},cancelAnimationFrame:id=>frames.delete(id),
   setTimeout:(handler,delay)=>{const id=nextId++;timers.set(id,{handler,at:now+delay});return id;},clearTimeout:id=>timers.delete(id),
   BlackHolePhysicalRenderer:{create:options=>{state=options.state;return {kind:'webgl',physical:true,count:()=>state.density,draw(size){drawn=size;},refine(){refinements++;},metrics:rendererMetrics};}}
@@ -61,7 +62,7 @@ function fixture(reduced=false){
   }
  }
  function preference(matches){media.matches=matches;media.fire('change',{matches});}
- return {advance,preference,state:()=>state,scenes:context.BlackHoleAstrophysics.scenes,metrics:rendererMetrics,surface:node('cosmos'),drawn:()=>drawn,shell:node('control-shell'),document,window,node,models,refinements:()=>refinements,configure:settings=>registry.get('configure_observation').execute(settings),observe:()=>registry.get('get_observation').execute({})};
+ return {advance,preference,location,state:()=>state,scenes:context.BlackHoleAstrophysics.scenes,metrics:rendererMetrics,surface:node('cosmos'),drawn:()=>drawn,shell:node('control-shell'),document,window,node,models,refinements:()=>refinements,configure:settings=>registry.get('configure_observation').execute(settings),observe:()=>registry.get('get_observation').execute({})};
 }
 
 const baseline=fixture(),initialView=baseline.observe().flight;
@@ -138,6 +139,28 @@ for(const width of [844,390]){
  assert.deepEqual([resizing.drawn().width,resizing.drawn().height],[width,844]);
  assert.deepEqual([resizing.surface.width,resizing.surface.height],[bufferWidth,bufferHeight]);
 }
+
+// The address mirrors the observation after a pause and restores it exactly.
+const sharing=fixture();sharing.advance(1);assert.equal(sharing.location.hash,'');
+sharing.configure({scene:'stellar',tilt:-31.5,zoom:2.345,yaw:.71,band:'bolometric',display:'linear'});
+sharing.advance(.2);assert.equal(sharing.location.hash,'');
+sharing.advance(.2);const link=sharing.location.hash;assert.ok(link);
+const pick=view=>['scene','model','spin','charge','band','display','observer','look','tilt','zoom','exposure','galaxy'].map(key=>view[key]);
+const opened=fixture(false,link);
+assert.deepEqual(pick(opened.observe()),pick(sharing.observe()));assert.equal(opened.state().yaw,.71);
+opened.advance(1);assert.equal(opened.location.hash,link);
+// Selecting a preset keeps the display choice, and the address says so.
+opened.configure({scene:'afterglow'});opened.advance(1);assert.equal(opened.location.hash,'#display=linear');
+opened.location.hash='#scene=m87';opened.window.fire('hashchange');assert.equal(opened.state().display,'intensity');
+opened.configure({exposure:2});opened.location.hash='';opened.window.fire('hashchange');
+assert.deepEqual([opened.state().scene,opened.state().exposure],['afterglow',opened.scenes.afterglow.exposure??1]);
+// Invalid, unknown and jointly impossible entries never block valid ones.
+const damaged=fixture(false,'#scene=quasar&tilt=22&zoom=99&band=gamma&paused=true&spin=&galaxy=no&constructor=1');
+assert.deepEqual([damaged.state().scene,damaged.state().tilt,damaged.state().zoom,damaged.state().band,damaged.state().paused,damaged.state().galaxy],['quasar',22,1,'visible',false,true]);
+assert.equal(damaged.state().spin,damaged.scenes.quasar.spin);
+const unknown=fixture(false,'#scene=toString&tilt=12');assert.deepEqual([unknown.state().scene,unknown.state().tilt],['afterglow',12]);
+unknown.location.hash='#scene=m87';unknown.window.fire('hashchange');
+assert.equal(unknown.state().scene,'m87');assert.equal(unknown.state().tilt,unknown.scenes.m87.tilt);
 
 // The WebGL startup view must also be reachable via the preset selector.
 // The extended quasar keeps its own 8° elevation and accreting disc.

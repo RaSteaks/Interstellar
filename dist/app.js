@@ -13,9 +13,10 @@
   const navigation = globalThis.BlackHoleNavigation;
   const flightStatus = document.querySelector("#flight-status");
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const startupScene="afterglow";
   // First load and selecting the same scene use one camera and source model.
   const defaults={display:"intensity",galaxy:true,observer:"infall",look:"flight",exposure:1,speed:1,density:128000,zoom:1,yaw:0};
-  const state={...defaults,...presetSettings("afterglow"),paused:reducedMotion.matches,viewZoom:defaults.zoom,reducedMotion:reducedMotion.matches,drift:0,flightRadius:null,flightLens:null,flightStartRadius:null,waitingForData:false,nativeObservationStart:null};
+  const state={...defaults,...presetSettings(startupScene),paused:reducedMotion.matches,viewZoom:defaults.zoom,reducedMotion:reducedMotion.matches,drift:0,flightRadius:null,flightLens:null,flightStartRadius:null,waitingForData:false,nativeObservationStart:null};
   const fields=Object.fromEntries(["spin","charge","tilt","speed","density","zoom","exposure"].map(key=>[key,document.getElementById(key)]));
   // Exact-entry number fields sit beside their sliders. Density keeps a named
   // tier readout instead, because its useful choices are coarse.
@@ -39,6 +40,7 @@
   let frame = 0;
   let lastTime = 0;
   let contextLost = false;
+  let linkTimer = 0;
   let size = { width: 1, height: 1, dpr: 1, scale: 1 };
   // Start at full idle speed unless the system requests no automatic camera motion.
   let driftAngle = 0, driftRate = reducedMotion.matches?0:1, driftUntil = null;
@@ -737,6 +739,46 @@
     fallButton.setAttribute("aria-label",fallName);fallButton.title=fallName;
     document.querySelector("#fall-label").textContent=state.falling?"停止":completed?"重播":"旅程";
     updateSolverReadout(recorded,renderer.metrics);if(message)status.textContent=message;
+    if(renderer.physical){clearTimeout(linkTimer);linkTimer=setTimeout(updateLink,300);}
+  }
+  // The address records what differs from the scene's initial observation, so
+  // the startup view keeps a clean URL. The ray budget belongs to the device.
+  const sharedKeys=["model","spin","charge","band","display","observer","look","tilt","yaw","zoom","exposure","galaxy"];
+  const initialSettings=sceneId=>({...defaults,...presetSettings(sceneId)});
+  function updateLink() {
+    clearTimeout(linkTimer);
+    const initial=initialSettings(state.scene),query=new URLSearchParams();
+    if(state.scene!==startupScene)query.set("scene",state.scene);
+    for(const key of sharedKeys){
+      // Gestures leave long fractions. Spin and charge stay exact, because
+      // rounding could push a joint limit past the subextremal bound.
+      const value=key==="yaw"||key==="zoom"?Number(state[key].toFixed(3)):state[key];
+      if(value!==initial[key])query.set(key,value);
+    }
+    const hash=query.toString();
+    if(location.hash.slice(1)===hash)return;
+    try{history.replaceState(history.state,"",hash?`#${hash}`:location.pathname+location.search);}
+    catch{/* A sandboxed frame may refuse; the view itself is unaffected. */}
+  }
+  function openLink(restore=false) {
+    const initial=initialSettings(startupScene),entries=[];
+    for(const [key,text] of new URLSearchParams(location.hash.slice(1))){
+      if(key!=="scene"&&!sharedKeys.includes(key))continue;
+      let value=text;
+      if(typeof initial[key]==="number")value=text.trim()?Number(text):NaN;
+      if(typeof initial[key]==="boolean"&&(text==="true"||text==="false"))value=text==="true";
+      entries.push([key,value]);
+    }
+    if(!entries.length&&!restore)return;
+    const {scene:requestedScene=startupScene,...linked}=Object.fromEntries(entries);
+    const known=Object.hasOwn(astrophysics.scenes,requestedScene),linkedScene=known?requestedScene:startupScene;
+    // A scene change alone keeps display, exposure and similar choices, so the
+    // link also states the initial value of everything it leaves out.
+    const start=initialSettings(linkedScene),base={scene:linkedScene,...Object.fromEntries(sharedKeys.map(key=>[key,start[key]]))};
+    if(known)try{applySettings({...base,...linked},"已打开链接中的视角。");return;}catch{/* Keep the valid parameters below. */}
+    for(const patch of [base,...Object.entries(linked).map(([key,value])=>({[key]:value}))]){
+      try{applySettings(patch,"链接中的部分参数无效，已忽略。");}catch{/* Ignore only this parameter. */}
+    }
   }
   // Selection and restoration use exactly the same initial physics/camera
   // patch; only an explicit configure call can override those preset values.
@@ -887,6 +929,13 @@
     const top=button.dataset.preset==="top";applySettings({tilt:top?78:18,zoom:top ? .9 : 1,yaw:0},top?"已切换至俯瞰视角。":"已切换至电影视角。");
   }));
   galaxy.addEventListener("click",()=>applySettings({galaxy:!state.galaxy}));
+  const copyButton=document.getElementById("copy-link");
+  copyButton.disabled=!renderer.physical;
+  copyButton.addEventListener("click",async()=>{
+    updateLink();
+    try{await navigator.clipboard.writeText(location.href);status.textContent="已复制当前视角的链接。";}
+    catch{status.textContent="未能写入剪贴板，请从地址栏复制链接。";}
+  });
   document.querySelector("#pause").addEventListener("click",()=>applySettings({paused:!state.paused},state.paused?"模拟继续播放。":"画面已暂停。"));
   document.querySelector("#fall").addEventListener("click",()=>{
     const model=astrophysics.model(state),replay=model.orbit&&Number.isFinite(state.flightRadius)&&state.flightRadius<=astrophysics.minimumRadius(model,"infall")+1e-9;
@@ -1013,5 +1062,10 @@
   // Header feedback may grow without changing the already capped sheet height.
   // Observe that row as well, keeping sticky-header scroll padding up to date.
   if(panelHeader)panelObserver.observe(panelHeader);
-  updateUI(reducedMotion.matches?"已按减少动态效果偏好暂停，可点击播放继续观测。":undefined);resize();
+  updateUI(reducedMotion.matches?"已按减少动态效果偏好暂停，可点击播放继续观测。":undefined);
+  if(renderer.physical){
+    openLink();
+    window.addEventListener("hashchange",()=>{gestures.cancel();openLink(true);});
+  }
+  resize();
 })();

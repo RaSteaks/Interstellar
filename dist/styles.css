@@ -273,7 +273,7 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.4; }
   background: transparent;
   color: var(--muted);
 }
-.segmented button[aria-pressed="false"]:hover:enabled { color: var(--text); background: var(--surface-raised); }
+.segmented button:not([aria-pressed="true"]):hover:enabled { color: var(--text); background: var(--surface-raised); }
 .segmented button[aria-pressed="true"] { color: var(--accent); background: #233551; border-color: #465f86; font-weight: 600; }
 .parameter { margin: 0 0 14px; }
 .parameter:last-child { margin-bottom: 0; }
@@ -322,6 +322,7 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.4; }
 .unit { position: absolute; right: 10px; top: 50%; translate: 0 -50%; color: var(--muted); font-size: 14px; pointer-events: none; }
 .parameter > .control-help { margin-top: 2px; }
 .presets { margin: 0 0 16px; }
+.share-tools { margin-top: 16px; }
 .group-body > p:not(.control-help) { color: #c0cbdc; font-size: 13px; line-height: 1.75; margin: 0 0 14px; }
 .model-readouts { margin: 6px 0 12px; }
 .reference-list { display: grid; gap: 4px; margin-top: 12px; }
