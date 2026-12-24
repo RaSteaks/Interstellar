@@ -86,7 +86,7 @@ norm error `9.11e-15`, and peak absolute Killing-energy amplification `1.000262`
 These checks do not establish saturated or resolution-converged turbulence.
 
 当前数据按真实阶段记录，不冒充单一数值方法。采用完整双精度原生检查点切换方法，
-没有从展示快照恢复演化；21 帧保留所有 32 个方位单元，压缩下载约164.4 MiB。
+没有从展示快照恢复演化；21 帧保留所有 32 个方位单元，float32 参照压缩后约164.4 MiB，站点使用的紧凑编码约52.4 MiB。
 
 ## Full-precision continuation / 完整精度续算
 

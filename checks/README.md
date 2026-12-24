@@ -17,7 +17,7 @@ node checks/run.cjs
 | core · `idle-drift.cjs` | 真实 app 状态与事件整合：暂停、减少动态效果、预设、原子拒绝和旅程；DOM/GPU 使用替身 |
 | core · `grmhd3d-io.py` | 确定性 VTK 数据读写边界与多块拼接，包含截断、重叠和时刻不一致 |
 | data · `afterglow-data.cjs` | 余辉剪切箱数据来源、校验和、磁压增长、角动量输运及分层与时间变化 |
-| data · `grmhd3d-data.cjs` | 发布的三维数据哈希、来源、真实演化与因果速度；需完整本地数据 |
+| data · `grmhd3d-data.cjs` | 三维 float32 参照的哈希、来源、真实演化与因果速度；站点紧凑编码逐格对照参照，误差不超过编码规定的舍入界限 |
 | solver · `continuous-solver.cjs` | 检查点恢复、native/Wasm 对照和长程守恒；需 `rustc` |
 | solver · `grmhd-worker.cjs` | 生产 Worker/加载器/Wasm 的消息生命周期、快照间隔、背压和缓存 |
 

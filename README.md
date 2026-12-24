@@ -199,7 +199,9 @@ python3 tools/build-grmhd-runtime.py
 python3 tools/generate-grmhd3d.py --threads 8 --run-directory verification/grmhd3d/run-new --time 400
 ```
 
-当前附带数据为 `96×64×32`、21 帧、`t=0..400 GM/c³`，压缩下载约164.4 MiB。下载时会显示进度，可随时取消并回到之前的场景。
+当前附带数据为 `96×64×32`、21 帧、`t=0..400 GM/c³`，压缩下载约52.4 MiB，GPU 纹理94.5 MiB。下载时会显示进度，可随时取消并回到之前的场景。
+站点发布的是只供成像的紧凑编码，float32 参照记录保存在 `checks/reference/grmhd3d/`，两者由数据检查逐格对照；
+只重新编码时运行 `python3 tools/generate-grmhd3d.py --encode-only`。
 数值方法从 HLLD/PPM 在原生 `t≈200` 检查点切换为 HLLE/PLM，清单保留两个阶段。
 默认新计算采用 HLLE/PLM，并包含独立验证的 EOS 失败路径修复；现有数据来源不会被
 追溯改写为使用了后加的补丁。

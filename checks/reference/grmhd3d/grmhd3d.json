@@ -1,0 +1,411 @@
+{
+  "version": 1,
+  "solver": "Athena++",
+  "equations": "ideal global 3D GRMHD",
+  "repository": "https://github.com/PrincetonUniversity/athena.git",
+  "commit": "053bc738d5c85dac717326b4338b34c7db4e715d",
+  "patchSha256": "dc120d6fe672b05e0b4e7dde8de315596d52545fa4fb0ee342f247a91f584632",
+  "inputSha256": "edc8ba2ae50a9ff6f6d3049c086dd4a0e38f8d5fbe2e743ebfe63d62885e7956",
+  "binarySha256": "71b360b2255736c358a9dd360362a482251053b0f92e97b2faa494d94aff40af",
+  "compiler": "Apple clang version 17.0.0 (clang-1700.6.4.2)",
+  "resolution": [
+    96,
+    64,
+    32
+  ],
+  "radialStart": 0.4056561753766015,
+  "radialStep": 0.03909810378169915,
+  "innerRadius": 1.5,
+  "outerRadius": 64.0,
+  "polarMinimum": 0.2617993950843811,
+  "polarMaximum": 2.879793167114258,
+  "phiMinimum": 0.0,
+  "thetaSlope": 0,
+  "configure": [
+    "python3",
+    "configure.py",
+    "-g",
+    "-b",
+    "-t",
+    "--prob=gr_torus",
+    "--coord=kerr-schild",
+    "--flux=hlle",
+    "--nghost=4",
+    "--cxx=clang++-apple",
+    "-omp",
+    "--include=/opt/homebrew/opt/libomp/include",
+    "--lib_path=/opt/homebrew/opt/libomp/lib"
+  ],
+  "nativeThreads": 8,
+  "axisymmetric": false,
+  "spin": 0,
+  "charge": 0,
+  "adiabaticIndex": 1.3333333333333333,
+  "coordinates": "spherical ingoing Kerr-Schild",
+  "timeUnit": "GM/c^3",
+  "timeRange": [
+    0.0,
+    400.0
+  ],
+  "times": [
+    0.0,
+    20.014813833692557,
+    40.0133818769343,
+    60.011949920176036,
+    80.01051796342477,
+    100.00908600667526,
+    120.00765404992575,
+    140.00622209317623,
+    160.00479013642672,
+    180.0033581796772,
+    200.0019262229277,
+    220.00590952966132,
+    240.00989283639495,
+    260.0030456161623,
+    280.0070289228959,
+    300.00018170266327,
+    320.0041650093969,
+    340.00814831613053,
+    360.0013010958979,
+    380.0052844026315,
+    400.0
+  ],
+  "components": [
+    "log_rho",
+    "log_internal_energy",
+    "b_squared",
+    "reserved",
+    "u_t_con",
+    "u_r_con",
+    "u_theta_con",
+    "u_phi_con",
+    "b_t_con",
+    "b_r_con",
+    "b_theta_con",
+    "b_phi_con"
+  ],
+  "nativeTimeRange": [
+    0.0,
+    400.0
+  ],
+  "observationStart": 160.0,
+  "packing": "time,phi,radius,theta,component",
+  "precision": "float32",
+  "sha256": "e7a66a2de8824259814842307086bd3fdfb3ccbb7fd8abed6c1bad1f7117768d",
+  "bytes": 198180864,
+  "accretionRateCode": 2.9019661486896173,
+  "maxDivB": 3.4964758410631347e-13,
+  "maxRelativeDivB": 5.2124003030451505e-11,
+  "maxVelocityNormError": 9.103828801926284e-15,
+  "maxMagneticOrthogonalityError": 2.3019070606723313e-16,
+  "frameDiagnostics": [
+    {
+      "time": 0.0,
+      "restMass": 15329.1146098873,
+      "comovingMagneticEnergy": 141.73727936554158,
+      "denseMagneticEnergy": 4.350610008121863,
+      "eulerianKineticProxy": 446.99957377219596,
+      "densityAzimuthalVariation": 5.309008429168638e-11
+    },
+    {
+      "time": 20.014813833692557,
+      "restMass": 15329.985370479948,
+      "comovingMagneticEnergy": 144.64529162647014,
+      "denseMagneticEnergy": 4.345379631425464,
+      "eulerianKineticProxy": 445.6978145349682,
+      "densityAzimuthalVariation": 0.0027986608388687073
+    },
+    {
+      "time": 40.0133818769343,
+      "restMass": 15331.865847888428,
+      "comovingMagneticEnergy": 137.79074690857428,
+      "denseMagneticEnergy": 4.323183074095025,
+      "eulerianKineticProxy": 444.29354116977606,
+      "densityAzimuthalVariation": 0.0020681032351684467
+    },
+    {
+      "time": 60.011949920176036,
+      "restMass": 15332.652421115788,
+      "comovingMagneticEnergy": 121.8344591696292,
+      "denseMagneticEnergy": 4.296159964782813,
+      "eulerianKineticProxy": 443.54140550203203,
+      "densityAzimuthalVariation": 0.00255311175333237
+    },
+    {
+      "time": 80.01051796342477,
+      "restMass": 15332.613581905895,
+      "comovingMagneticEnergy": 98.27692478301793,
+      "denseMagneticEnergy": 4.33823145364585,
+      "eulerianKineticProxy": 443.70803005444293,
+      "densityAzimuthalVariation": 0.0035907687679078083
+    },
+    {
+      "time": 100.00908600667526,
+      "restMass": 15331.648725318631,
+      "comovingMagneticEnergy": 70.56538274302486,
+      "denseMagneticEnergy": 4.406384951160695,
+      "eulerianKineticProxy": 445.088371765673,
+      "densityAzimuthalVariation": 0.0036497787452466025
+    },
+    {
+      "time": 120.00765404992575,
+      "restMass": 15329.681297850573,
+      "comovingMagneticEnergy": 45.621697393119675,
+      "denseMagneticEnergy": 4.521569402484717,
+      "eulerianKineticProxy": 448.11260266575624,
+      "densityAzimuthalVariation": 0.004614811343028945
+    },
+    {
+      "time": 140.00622209317623,
+      "restMass": 15325.926695665594,
+      "comovingMagneticEnergy": 34.356727564305395,
+      "denseMagneticEnergy": 4.580558319387642,
+      "eulerianKineticProxy": 451.71587291681465,
+      "densityAzimuthalVariation": 0.007375985264147416
+    },
+    {
+      "time": 160.00479013642672,
+      "restMass": 15318.83901801663,
+      "comovingMagneticEnergy": 29.873588917320735,
+      "denseMagneticEnergy": 4.556705185493295,
+      "eulerianKineticProxy": 454.56693797218134,
+      "densityAzimuthalVariation": 0.009545610508505884
+    },
+    {
+      "time": 180.0033581796772,
+      "restMass": 15305.565632277645,
+      "comovingMagneticEnergy": 28.060272603127896,
+      "denseMagneticEnergy": 4.443428022010444,
+      "eulerianKineticProxy": 456.42124054351785,
+      "densityAzimuthalVariation": 0.01286441862458114
+    },
+    {
+      "time": 200.0019262229277,
+      "restMass": 15285.991531038822,
+      "comovingMagneticEnergy": 27.718373583677707,
+      "denseMagneticEnergy": 4.626724046545636,
+      "eulerianKineticProxy": 457.6554904259576,
+      "densityAzimuthalVariation": 0.015909202411251717
+    },
+    {
+      "time": 220.00590952966132,
+      "restMass": 15246.06955455731,
+      "comovingMagneticEnergy": 26.205775479958692,
+      "denseMagneticEnergy": 4.585537882936811,
+      "eulerianKineticProxy": 458.72236857250516,
+      "densityAzimuthalVariation": 0.009557060864107585
+    },
+    {
+      "time": 240.00989283639495,
+      "restMass": 15197.175982268755,
+      "comovingMagneticEnergy": 25.416231071122198,
+      "denseMagneticEnergy": 4.901063208006252,
+      "eulerianKineticProxy": 458.51211435094126,
+      "densityAzimuthalVariation": 0.010494849077456462
+    },
+    {
+      "time": 260.0030456161623,
+      "restMass": 15143.451192112649,
+      "comovingMagneticEnergy": 25.273799381477325,
+      "denseMagneticEnergy": 5.517216929824267,
+      "eulerianKineticProxy": 457.2997580612549,
+      "densityAzimuthalVariation": 0.011425200620149274
+    },
+    {
+      "time": 280.0070289228959,
+      "restMass": 15083.965985487726,
+      "comovingMagneticEnergy": 25.68454681581182,
+      "denseMagneticEnergy": 6.3335703693296725,
+      "eulerianKineticProxy": 455.0826955976114,
+      "densityAzimuthalVariation": 0.011914556190183789
+    },
+    {
+      "time": 300.00018170266327,
+      "restMass": 15016.122304412373,
+      "comovingMagneticEnergy": 26.589865119032712,
+      "denseMagneticEnergy": 7.0551553251938826,
+      "eulerianKineticProxy": 451.87290305786496,
+      "densityAzimuthalVariation": 0.01302381328761202
+    },
+    {
+      "time": 320.0041650093969,
+      "restMass": 14937.514898122801,
+      "comovingMagneticEnergy": 27.675744417343484,
+      "denseMagneticEnergy": 7.826473239432096,
+      "eulerianKineticProxy": 447.46615199218013,
+      "densityAzimuthalVariation": 0.013673458130758528
+    },
+    {
+      "time": 340.00814831613053,
+      "restMass": 14848.9812333931,
+      "comovingMagneticEnergy": 28.856982546980785,
+      "denseMagneticEnergy": 8.002408575501363,
+      "eulerianKineticProxy": 441.8641113074329,
+      "densityAzimuthalVariation": 0.014574789355416297
+    },
+    {
+      "time": 360.0013010958979,
+      "restMass": 14750.354228725164,
+      "comovingMagneticEnergy": 30.172194753637232,
+      "denseMagneticEnergy": 8.058395239984172,
+      "eulerianKineticProxy": 435.1432673674533,
+      "densityAzimuthalVariation": 0.015575157987027004
+    },
+    {
+      "time": 380.0052844026315,
+      "restMass": 14641.661989121249,
+      "comovingMagneticEnergy": 31.671420416141896,
+      "denseMagneticEnergy": 8.340326013062713,
+      "eulerianKineticProxy": 427.17212352921524,
+      "densityAzimuthalVariation": 0.016905983192697756
+    },
+    {
+      "time": 400.0,
+      "restMass": 14522.801781614,
+      "comovingMagneticEnergy": 33.40056355308341,
+      "denseMagneticEnergy": 8.393733991191917,
+      "eulerianKineticProxy": 418.1504057163999,
+      "densityAzimuthalVariation": 0.018679370742821104
+    }
+  ],
+  "maxKillingEnergyAmplification": 1.0002618971302584,
+  "initialMRIQuality": {
+    "time": 0.0,
+    "denseMask": "rho > 0.1 max(rho)",
+    "definition": "2pi |b^theta| / (|u^phi/u^t| dtheta sqrt(rho+gamma/(gamma-1)p+b^2))",
+    "massWeightedQtheta": 18.714845589864247,
+    "massFractionQthetaAtLeast6": 1.0,
+    "massFractionQthetaAtLeast10": 0.8471174210818295,
+    "maxPressureOverMaxMagneticPressure": 20.000001684802868,
+    "maxComovingSigma": 104.44998865092887
+  },
+  "initialConditions": {
+    "r_edge": "6.0",
+    "r_peak": "15",
+    "field_config": "vertical",
+    "pot_amp": "0.016648545042679153",
+    "pert_amp": "0.1",
+    "pert_kr": "0.5",
+    "pert_kz": "1.0"
+  },
+  "magneticDivergenceControl": "staggered-mesh constrained transport",
+  "densityFloor": {
+    "constant": 1e-06,
+    "coefficient": 0.0001,
+    "power": -1.5
+  },
+  "reconstruction": "PLM",
+  "riemannSolver": "HLLE",
+  "integrator": "VL2",
+  "limitations": "coarse global 3D mesh; polar cutouts with outflow; finite history; no radiation feedback; turbulent statistics and resolution convergence not established",
+  "restart": {
+    "format": "Athena++ native float64",
+    "file": "grmhd3d.final.rst",
+    "sha256": "6f28ce0a5ee754ae4cd59ac28f9af3a8f6b3138ff4d9853f8f657bc3d206dc30",
+    "bytes": 85662705
+  },
+  "numericalStages": [
+    {
+      "fromTime": 0,
+      "toTime": 200.0019262229277,
+      "flux": "HLLD",
+      "reconstruction": "3",
+      "inputSha256": "1a7e3b9dad26c03e285d7ee76925916079b2136cfc3765ac223c089d014a081e",
+      "binarySha256": "2505ae9624d77014cae17b2edc0695ca588259a7fe2f542db7c1d026dd15486b"
+    },
+    {
+      "fromTime": 200.0019262229277,
+      "toTime": 400.0,
+      "flux": "HLLE",
+      "reconstruction": "2",
+      "inputSha256": "edc8ba2ae50a9ff6f6d3049c086dd4a0e38f8d5fbe2e743ebfe63d62885e7956",
+      "binarySha256": "71b360b2255736c358a9dd360362a482251053b0f92e97b2faa494d94aff40af"
+    }
+  ],
+  "chunks": [
+    {
+      "file": "grmhd3d-000-3a956033783a.f32.gz",
+      "offset": 0,
+      "bytes": 16777216,
+      "compressedBytes": 10900913,
+      "sha256": "3a956033783a8d8a5f026f7104e42f135e7f5167fa5f401ddf845b23b95d024a"
+    },
+    {
+      "file": "grmhd3d-001-c971ad714b6f.f32.gz",
+      "offset": 16777216,
+      "bytes": 16777216,
+      "compressedBytes": 14824084,
+      "sha256": "c971ad714b6fa845f3de42b767f403b3795e315f94213e04709ee6fbffb35f02"
+    },
+    {
+      "file": "grmhd3d-002-f05c0cbc157c.f32.gz",
+      "offset": 33554432,
+      "bytes": 16777216,
+      "compressedBytes": 14878018,
+      "sha256": "f05c0cbc157c34d5818b5144326cab0d384575683109a73512973f2f37323d6e"
+    },
+    {
+      "file": "grmhd3d-003-2baebb6f112d.f32.gz",
+      "offset": 50331648,
+      "bytes": 16777216,
+      "compressedBytes": 14933884,
+      "sha256": "2baebb6f112d4cfe4e6b88ddcba5c1c10deed5c4eaaa496e87d21a18301abcc2"
+    },
+    {
+      "file": "grmhd3d-004-1afd35111693.f32.gz",
+      "offset": 67108864,
+      "bytes": 16777216,
+      "compressedBytes": 14958330,
+      "sha256": "1afd35111693cb3c0c0524a1a2d0c7f954f46635a862f5ae7acce7638eaf87bd"
+    },
+    {
+      "file": "grmhd3d-005-20d506bc960c.f32.gz",
+      "offset": 83886080,
+      "bytes": 16777216,
+      "compressedBytes": 14958321,
+      "sha256": "20d506bc960cf8b68b3e4c5153a657c51fe7ae44cfb26d698e68ad73b767e804"
+    },
+    {
+      "file": "grmhd3d-006-b883a3898a80.f32.gz",
+      "offset": 100663296,
+      "bytes": 16777216,
+      "compressedBytes": 14966460,
+      "sha256": "b883a3898a80cfe182ef89e1841807ef86e5bcfc6840366914666fa270844fd4"
+    },
+    {
+      "file": "grmhd3d-007-a248f925a4c9.f32.gz",
+      "offset": 117440512,
+      "bytes": 16777216,
+      "compressedBytes": 14964885,
+      "sha256": "a248f925a4c962f3f3248b0ded65b83d536c58bb836677e3b12142a7418e669d"
+    },
+    {
+      "file": "grmhd3d-008-fac5344bf39a.f32.gz",
+      "offset": 134217728,
+      "bytes": 16777216,
+      "compressedBytes": 14948621,
+      "sha256": "fac5344bf39a8fe1b6e04bca524feff708c41e98f65ef6605ba2d9df1e687c84"
+    },
+    {
+      "file": "grmhd3d-009-92ba3cd9eaae.f32.gz",
+      "offset": 150994944,
+      "bytes": 16777216,
+      "compressedBytes": 14955941,
+      "sha256": "92ba3cd9eaae2634d2345083c43672fec65ff39a829c26f0083d2656c726f2ab"
+    },
+    {
+      "file": "grmhd3d-010-ffb9e1adba83.f32.gz",
+      "offset": 167772160,
+      "bytes": 16777216,
+      "compressedBytes": 14964345,
+      "sha256": "ffb9e1adba83b917c459655e46320978ef98e9748c69cc620ee8c66b379458b6"
+    },
+    {
+      "file": "grmhd3d-011-4d6436314fed.f32.gz",
+      "offset": 184549376,
+      "bytes": 13631488,
+      "compressedBytes": 12157089,
+      "sha256": "4d6436314fed8fcfaf3f90667100efd8329deb98e992c1c717fcb7ebcb51a9a8"
+    }
+  ]
+}

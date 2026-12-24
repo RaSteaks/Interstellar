@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "solver": "Athena++",
   "equations": "ideal global 3D GRMHD",
   "repository": "https://github.com/PrincetonUniversity/athena.git",
@@ -74,11 +74,9 @@
     "log_rho",
     "log_internal_energy",
     "b_squared",
-    "reserved",
-    "u_t_con",
-    "u_r_con",
-    "u_theta_con",
-    "u_phi_con",
+    "v_x_eulerian",
+    "v_y_eulerian",
+    "v_z_eulerian",
     "b_t_con",
     "b_r_con",
     "b_theta_con",
@@ -89,10 +87,10 @@
     400.0
   ],
   "observationStart": 160.0,
-  "packing": "time,phi,radius,theta,component",
-  "precision": "float32",
-  "sha256": "e7a66a2de8824259814842307086bd3fdfb3ccbb7fd8abed6c1bad1f7117768d",
-  "bytes": 198180864,
+  "packing": "block,component,high bytes then low bytes; cells in time,phi,radius,theta order",
+  "precision": "uint16 logarithms, scaled float16 fields; for rendering only",
+  "sha256": "d00e4afc3e39e325698c1b970f13abbea2f3a7a9fce14b664ff84d0f138ef18e",
+  "bytes": 82575360,
   "accretionRateCode": 2.9019661486896173,
   "maxDivB": 3.4964758410631347e-13,
   "maxRelativeDivB": 5.2124003030451505e-11,
@@ -322,90 +320,68 @@
       "binarySha256": "71b360b2255736c358a9dd360362a482251053b0f92e97b2faa494d94aff40af"
     }
   ],
+  "encoding": {
+    "blockFrames": 4,
+    "logRanges": [
+      [
+        -13.815510749816895,
+        0.5869409441947937
+      ],
+      [
+        -17.318559646606445,
+        -0.8925012946128845
+      ]
+    ],
+    "fieldScale": 65536,
+    "velocityScale": 32768
+  },
+  "source": {
+    "precision": "float32",
+    "sha256": "e7a66a2de8824259814842307086bd3fdfb3ccbb7fd8abed6c1bad1f7117768d",
+    "bytes": 198180864
+  },
   "chunks": [
     {
-      "file": "grmhd3d-000-3a956033783a.f32.gz",
+      "file": "grmhd3d-000-0879cf2a344c.bin.gz",
       "offset": 0,
-      "bytes": 16777216,
-      "compressedBytes": 10900913,
-      "sha256": "3a956033783a8d8a5f026f7104e42f135e7f5167fa5f401ddf845b23b95d024a"
+      "bytes": 15728640,
+      "compressedBytes": 8848319,
+      "sha256": "0879cf2a344c321de46d07495b5ef318a5687e1b2255a854982daa8203453884"
     },
     {
-      "file": "grmhd3d-001-c971ad714b6f.f32.gz",
-      "offset": 16777216,
-      "bytes": 16777216,
-      "compressedBytes": 14824084,
-      "sha256": "c971ad714b6fa845f3de42b767f403b3795e315f94213e04709ee6fbffb35f02"
+      "file": "grmhd3d-001-e2af38fec4c0.bin.gz",
+      "offset": 15728640,
+      "bytes": 15728640,
+      "compressedBytes": 11741254,
+      "sha256": "e2af38fec4c078b7182fbf5ed03c0103e44ce9e46583eae016d7bb8c57fb12fa"
     },
     {
-      "file": "grmhd3d-002-f05c0cbc157c.f32.gz",
-      "offset": 33554432,
-      "bytes": 16777216,
-      "compressedBytes": 14878018,
-      "sha256": "f05c0cbc157c34d5818b5144326cab0d384575683109a73512973f2f37323d6e"
+      "file": "grmhd3d-002-36073ac3c82b.bin.gz",
+      "offset": 31457280,
+      "bytes": 15728640,
+      "compressedBytes": 11580315,
+      "sha256": "36073ac3c82bdaa1ad691e57d89a430b856ec0bcf10e740c2c8bf15438e5e9c7"
     },
     {
-      "file": "grmhd3d-003-2baebb6f112d.f32.gz",
-      "offset": 50331648,
-      "bytes": 16777216,
-      "compressedBytes": 14933884,
-      "sha256": "2baebb6f112d4cfe4e6b88ddcba5c1c10deed5c4eaaa496e87d21a18301abcc2"
+      "file": "grmhd3d-003-a111af72a7a3.bin.gz",
+      "offset": 47185920,
+      "bytes": 15728640,
+      "compressedBytes": 10306051,
+      "sha256": "a111af72a7a3047766ab5ea628c9371b5eb804bcd31c3864a9214c9270ab5914"
     },
     {
-      "file": "grmhd3d-004-1afd35111693.f32.gz",
-      "offset": 67108864,
-      "bytes": 16777216,
-      "compressedBytes": 14958330,
-      "sha256": "1afd35111693cb3c0c0524a1a2d0c7f954f46635a862f5ae7acce7638eaf87bd"
+      "file": "grmhd3d-004-3eb6b021a3dd.bin.gz",
+      "offset": 62914560,
+      "bytes": 15728640,
+      "compressedBytes": 9975182,
+      "sha256": "3eb6b021a3dd6902de5052b43d869b4161cbf853b7b8be0689c1f71af229762a"
     },
     {
-      "file": "grmhd3d-005-20d506bc960c.f32.gz",
-      "offset": 83886080,
-      "bytes": 16777216,
-      "compressedBytes": 14958321,
-      "sha256": "20d506bc960cf8b68b3e4c5153a657c51fe7ae44cfb26d698e68ad73b767e804"
-    },
-    {
-      "file": "grmhd3d-006-b883a3898a80.f32.gz",
-      "offset": 100663296,
-      "bytes": 16777216,
-      "compressedBytes": 14966460,
-      "sha256": "b883a3898a80cfe182ef89e1841807ef86e5bcfc6840366914666fa270844fd4"
-    },
-    {
-      "file": "grmhd3d-007-a248f925a4c9.f32.gz",
-      "offset": 117440512,
-      "bytes": 16777216,
-      "compressedBytes": 14964885,
-      "sha256": "a248f925a4c962f3f3248b0ded65b83d536c58bb836677e3b12142a7418e669d"
-    },
-    {
-      "file": "grmhd3d-008-fac5344bf39a.f32.gz",
-      "offset": 134217728,
-      "bytes": 16777216,
-      "compressedBytes": 14948621,
-      "sha256": "fac5344bf39a8fe1b6e04bca524feff708c41e98f65ef6605ba2d9df1e687c84"
-    },
-    {
-      "file": "grmhd3d-009-92ba3cd9eaae.f32.gz",
-      "offset": 150994944,
-      "bytes": 16777216,
-      "compressedBytes": 14955941,
-      "sha256": "92ba3cd9eaae2634d2345083c43672fec65ff39a829c26f0083d2656c726f2ab"
-    },
-    {
-      "file": "grmhd3d-010-ffb9e1adba83.f32.gz",
-      "offset": 167772160,
-      "bytes": 16777216,
-      "compressedBytes": 14964345,
-      "sha256": "ffb9e1adba83b917c459655e46320978ef98e9748c69cc620ee8c66b379458b6"
-    },
-    {
-      "file": "grmhd3d-011-4d6436314fed.f32.gz",
-      "offset": 184549376,
-      "bytes": 13631488,
-      "compressedBytes": 12157089,
-      "sha256": "4d6436314fed8fcfaf3f90667100efd8329deb98e992c1c717fcb7ebcb51a9a8"
+      "file": "grmhd3d-005-b36fac047bd1.bin.gz",
+      "offset": 78643200,
+      "bytes": 3932160,
+      "compressedBytes": 2485570,
+      "sha256": "b36fac047bd1450d430155e70e53b369ff5459746068404e3c246353b7f263d1"
     }
   ]
 }

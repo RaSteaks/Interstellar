@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Build/run pinned Athena++ global 3D GRMHD and package its actual fluid history.
 
-The upstream checkout and full-precision restart files stay outside dist. Only
-validated float32 rendering records, coordinates and provenance are published.
+The upstream checkout and full-precision restart files stay outside dist. The
+validated float32 records are kept beside the checks as the reference. The site
+gets a compact encoding of the same cells, made only for rendering.
 No procedural disk pattern participates in these snapshots.
 """
 
@@ -16,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,12 +28,20 @@ ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "https://github.com/PrincetonUniversity/athena.git"
 COMMIT = "053bc738d5c85dac717326b4338b34c7db4e715d"
 CONFIG = ROOT / "tools/grmhd3d/athinput.torus"
-HISTORY = ROOT / "checks/reference/grmhd3d-history.json"
+REFERENCE = ROOT / "checks/reference"
 PATCH = ROOT / "tools/grmhd3d/athena.patch"
 EOS_PATCH = ROOT / "tools/grmhd3d/eos-failure.patch"
 COMPONENTS = ["log_rho", "log_internal_energy", "b_squared", "reserved",
               "u_t_con", "u_r_con", "u_theta_con", "u_phi_con",
               "b_t_con", "b_r_con", "b_theta_con", "b_phi_con"]
+# Texture channels hold half floats. These powers of two lift the fields clear
+# of the subnormal range; dist/plasma.js and the shader undo the same factors.
+FIELD_SCALE = 65536
+VELOCITY_SCALE = 32768
+BLOCK_FRAMES = 4
+PUBLISHED_COMPONENTS = ["log_rho", "log_internal_energy", "b_squared",
+                        "v_x_eulerian", "v_y_eulerian", "v_z_eulerian",
+                        "b_t_con", "b_r_con", "b_theta_con", "b_phi_con"]
 CONFIGURE = ["-g", "-b", "-t", "--prob=gr_torus", "--coord=kerr-schild",
              "--flux=hlle", "--nghost=4", "--cxx=clang++"]
 
@@ -280,33 +290,123 @@ def pack(run, output, source_info, minimum_time=400, max_frames=32):
         metadata["numericalStages"] = source_info["stages"]
     if source_info.get("supplementalPatches"):
         metadata["supplementalPatches"] = source_info["supplementalPatches"]
-    output.mkdir(parents=True, exist_ok=True)
-    # Content-addressed bounded chunks avoid a >100 MB repository object and
-    # let the decoder verify/decompress one block at a time. Old manifests keep
-    # referring to immutable data while the next manifest is prepared.
-    # Static hosts cap single files (Cloudflare Workers assets: 25 MiB). With
-    # 16 MiB of raw bytes per chunk the gzip output stays below that cap even
-    # for incompressible data, whatever the compression ratio.
+    reference = REFERENCE if output.resolve() == ROOT / "dist/data" else output / "reference"
+    # Content-addressed bounded chunks avoid a >100 MB repository object.
     chunk_bytes = 16 * 1024 * 1024
-    chunks = []
-    for number, offset in enumerate(range(0, len(raw), chunk_bytes)):
-        block = raw[offset:offset + chunk_bytes]
-        digest = sha256(block)
-        name = f"grmhd3d-{number:03d}-{digest[:12]}.f32.gz"
-        temporary = output / (name + ".tmp")
-        compressed = gzip.compress(block, compresslevel=6, mtime=0)
-        temporary.write_bytes(compressed)
-        temporary.replace(output / name)
-        chunks.append({"file": name, "offset": offset, "bytes": len(block), "compressedBytes": len(compressed), "sha256": digest})
-    metadata["chunks"] = chunks
-    temporary_meta = output / "grmhd3d.json.tmp"
-    temporary_meta.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n")
-    temporary_meta.replace(output / "grmhd3d.json")
+    write_dataset(reference / "grmhd3d", metadata, [raw[at:at + chunk_bytes] for at in range(0, len(raw), chunk_bytes)], "f32", 6)
     # The dense native time series only supports the energy check, so it stays
     # outside the published site and names the dataset it belongs to.
-    history_path = HISTORY if output.resolve() == ROOT / "dist/data" else output / HISTORY.name
-    history_path.write_text('{"datasetSha256":"%s","rows":[\n%s\n]}\n' % (metadata["sha256"], ",\n".join(json.dumps(row) for row in rows)))
+    (reference / "grmhd3d-history.json").write_text('{"datasetSha256":"%s","rows":[\n%s\n]}\n' % (metadata["sha256"], ",\n".join(json.dumps(row) for row in rows)))
+    if sys.byteorder != "little":
+        records.byteswap()
+    return publish(metadata, records, output)
+
+
+def write_dataset(folder, metadata, blocks, suffix, level):
+    """Write content-addressed blocks, then the manifest that names them."""
+    folder.mkdir(parents=True, exist_ok=True)
+    chunks = []
+    offset = 0
+    for number, block in enumerate(blocks):
+        digest = sha256(block)
+        name = f"grmhd3d-{number:03d}-{digest[:12]}.{suffix}.gz"
+        temporary = folder / (name + ".tmp")
+        compressed = gzip.compress(block, compresslevel=level, mtime=0)
+        temporary.write_bytes(compressed)
+        temporary.replace(folder / name)
+        chunks.append({"file": name, "offset": offset, "bytes": len(block), "compressedBytes": len(compressed), "sha256": digest})
+        offset += len(block)
+    metadata["chunks"] = chunks
+    temporary_meta = folder / "grmhd3d.json.tmp"
+    temporary_meta.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n")
+    temporary_meta.replace(folder / "grmhd3d.json")
+
+
+def eulerian_velocities(records, first, count, metadata):
+    """Orthonormal three-velocities, the quantity the renderer interpolates.
+
+    This is the map of velocityTexture in dist/plasma.js for zero spin. The
+    data check compares both implementations.
+    """
+    nr, nt, _ = metadata["resolution"]
+    result = [[0.0] * count for _ in range(3)]
+    geometry = []
+    for i in range(nr):
+        r = math.exp(metadata["radialStart"] + (i + .5) * metadata["radialStep"])
+        for j in range(nt):
+            theta = metadata["polarMinimum"] + (j + .5) / nt * (metadata["polarMaximum"] - metadata["polarMinimum"])
+            geometry.append((r, math.sin(theta), math.cos(theta), math.sqrt(1 + 2 / r), 2 / r))
+    span = slice(first * 12, (first + count) * 12)
+    columns = [records[span.start + k:span.stop:12] for k in range(4, 8)]
+    for at, (ut, ur, utheta, uphi) in enumerate(zip(*columns)):
+        r, st, ct, root, f = geometry[at % (nr * nt)]
+        gamma = ut / root
+        x = (ur * st + utheta * r * ct) / gamma + f * st / root
+        y = uphi * r * st / gamma
+        z = (ur * ct - utheta * r * st) / gamma + f * ct / root
+        along = (root - 1) * (x * st + z * ct)
+        x += along * st
+        z += along * ct
+        if not x * x + y * y + z * z < 1:
+            raise ValueError("A published velocity must stay below the speed of light")
+        result[0][at], result[1][at], result[2][at] = x, y, z
+    return result
+
+
+def publish(native, records, output):
+    """Encode the reference records for rendering: 10 two-byte values per cell.
+
+    Logarithms use 16-bit integers over the full range of the history. The rest
+    are scaled half floats; struct raises OverflowError if one does not fit.
+    Values below about 5e-13 become zero, so this never replaces a restart.
+    """
+    if native["spin"] != 0 or native["charge"] != 0:
+        raise ValueError("The published velocity transform assumes a Schwarzschild metric")
+    frame_cells = math.prod(native["resolution"])
+    frames = len(native["times"])
+    ranges = [[min(column), max(column)] for column in (records[0::12], records[1::12])]
+    blocks = []
+    for start in range(0, frames, BLOCK_FRAMES):
+        first = start * frame_cells
+        count = min(BLOCK_FRAMES, frames - start) * frame_cells
+        planes = []
+        for k, (low, high) in enumerate(ranges):
+            step = (high - low) / 65535
+            planes.append(struct.pack(f"<{count}H", *[int((value - low) / step + .5) for value in records[first * 12 + k:(first + count) * 12:12]]))
+        half = lambda values, scale: struct.pack(f"<{count}e", *[value * scale for value in values])
+        column = lambda k: records[first * 12 + k:(first + count) * 12:12]
+        planes.append(half(column(2), FIELD_SCALE))
+        planes.extend(half(values, VELOCITY_SCALE) for values in eulerian_velocities(records, first, count, native))
+        planes.extend(half(column(k), FIELD_SCALE) for k in range(8, 12))
+        # High and low bytes compress far better apart: neighbouring cells
+        # share exponents, while the low bytes are close to noise.
+        blocks.append(b"".join(plane[1::2] + plane[0::2] for plane in planes))
+    raw = b"".join(blocks)
+    metadata = {key: value for key, value in native.items() if key != "chunks"}
+    metadata.update({
+        "version": 2, "components": PUBLISHED_COMPONENTS,
+        "packing": "block,component,high bytes then low bytes; cells in time,phi,radius,theta order",
+        "precision": "uint16 logarithms, scaled float16 fields; for rendering only",
+        "encoding": {"blockFrames": BLOCK_FRAMES, "logRanges": ranges, "fieldScale": FIELD_SCALE, "velocityScale": VELOCITY_SCALE},
+        "source": {"precision": native["precision"], "sha256": native["sha256"], "bytes": native["bytes"]},
+        "sha256": sha256(raw), "bytes": len(raw),
+    })
+    # Static hosts cap single files (Cloudflare Workers assets: 25 MiB). Four
+    # frames are 15 MiB before compression, so every block stays below that.
+    write_dataset(output, metadata, blocks, "bin", 9)
     return metadata
+
+
+def read_reference(folder):
+    metadata = json.loads((folder / "grmhd3d.json").read_text())
+    raw = b"".join(gzip.decompress((folder / chunk["file"]).read_bytes()) for chunk in metadata["chunks"])
+    if len(raw) != metadata["bytes"] or sha256(raw) != metadata["sha256"]:
+        raise ValueError("The float32 reference does not match its manifest")
+    records = array.array("f")
+    records.frombytes(raw)
+    if sys.byteorder != "little":
+        records.byteswap()
+    return metadata, records
 
 
 def main():
@@ -315,6 +415,7 @@ def main():
     parser.add_argument("--input", type=Path, default=CONFIG, help="native physical/numerical parameter file")
     parser.add_argument("--run-directory", type=Path, default=ROOT / "verification/grmhd3d/run")
     parser.add_argument("--from-run", action="store_true", help="only package an existing native run")
+    parser.add_argument("--encode-only", action="store_true", help="only rebuild the published encoding from the float32 reference")
     parser.add_argument("--output", type=Path, default=ROOT / "dist/data")
     parser.add_argument("--time", type=float, default=400)
     parser.add_argument("--restart", type=Path, help="continue this full-precision native Athena++ restart")
@@ -328,6 +429,10 @@ def main():
         parser.error("time and job count must be positive")
     if args.from_run and args.source is None:
         parser.error("--from-run requires the source checkout for provenance validation")
+    if args.encode_only:
+        metadata = publish(*read_reference(REFERENCE / "grmhd3d"), args.output.resolve())
+        print(json.dumps({"bytes": metadata["bytes"], "compressedBytes": sum(chunk["compressedBytes"] for chunk in metadata["chunks"]), "sha256": metadata["sha256"]}, indent=2))
+        return
     run = args.run_directory.resolve()
     run.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="interstellar-athena-") as temporary:

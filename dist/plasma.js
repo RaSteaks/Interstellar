@@ -84,6 +84,10 @@
     const coefficients=[(l2*l2*ch+l1*l1*co)/den,(l2*l2*sh+l1*l1*si)/den,(ch-co)/den,(sh-si)/den];
     return id.map((row,i)=>row.map((v,j)=>coefficients[0]*v+coefficients[1]*J[i][j]+coefficients[2]*J2[i][j]+coefficients[3]*J3[i][j]));
   }
+  // The published 3D volume is a rendering encoding with two bytes per value;
+  // tools/generate-grmhd3d.py writes it. The shader removes the same scales.
+  const VOLUME_VALUES=10,LOG_RESIDUAL=4096;
+  const volumeScales=Object.freeze({field:65536,velocity:32768,residual:LOG_RESIDUAL});
   const cachedSimulations=new Map();
   // The optical disk uses dimensionless perturbations from a local shearing
   // box. Keep them independent of the global GRMHD movie and its time limits.
@@ -113,10 +117,13 @@
     const metadataResponse=await fetch(dataBase+dataset+".json",{signal});
     if(!metadataResponse.ok)throw new Error("GRMHD data request failed");
     const metadata=await metadataResponse.json();
-    const dimensions=dataset==="grmhd3d"?3:2;
-    if(!metadata||typeof metadata!=="object"||!Array.isArray(metadata.resolution)||metadata.resolution.length!==dimensions||!metadata.resolution.every(value=>Number.isInteger(value)&&value>1)||!Array.isArray(metadata.times)||metadata.times.length<2||!metadata.times.every((value,i)=>Number.isFinite(value)&&(i===0||value>metadata.times[i-1]))||!Array.isArray(metadata.components)||metadata.components.length!==12||!Number.isFinite(metadata.radialStart)||!(metadata.radialStep>0)||!Number.isFinite(metadata.spin)||!(metadata.adiabaticIndex>1&&metadata.adiabaticIndex<=2)||metadata.bytes!==metadata.resolution.reduce((a,b)=>a*b,1)*metadata.times.length*12*4)throw new Error("Invalid GRMHD metadata");
+    const dimensions=dataset==="grmhd3d"?3:2,values=dimensions===3?VOLUME_VALUES:12,width=dimensions===3?2:4;
+    if(!metadata||typeof metadata!=="object"||!Array.isArray(metadata.resolution)||metadata.resolution.length!==dimensions||!metadata.resolution.every(value=>Number.isInteger(value)&&value>1)||!Array.isArray(metadata.times)||metadata.times.length<2||!metadata.times.every((value,i)=>Number.isFinite(value)&&(i===0||value>metadata.times[i-1]))||!Array.isArray(metadata.components)||metadata.components.length!==values||!Number.isFinite(metadata.radialStart)||!(metadata.radialStep>0)||!Number.isFinite(metadata.spin)||!(metadata.adiabaticIndex>1&&metadata.adiabaticIndex<=2)||metadata.bytes!==metadata.resolution.reduce((a,b)=>a*b,1)*metadata.times.length*values*width)throw new Error("Invalid GRMHD metadata");
     if(dimensions===3&&(metadata.axisymmetric!==false||!(metadata.polarMinimum>=0)||!(metadata.polarMaximum>metadata.polarMinimum)||metadata.polarMaximum>Math.PI||!Number.isFinite(metadata.phiMinimum)))throw new Error("Invalid three-dimensional GRMHD coordinates");
     if(dimensions===3&&(!Number.isFinite(metadata.observationStart)||metadata.observationStart<metadata.times[0]||metadata.observationStart>metadata.times[metadata.times.length-1]))throw new Error("Invalid GRMHD observation window");
+    const encoding=metadata.encoding;
+    if(dimensions===3&&(encoding?.fieldScale!==volumeScales.field||encoding.velocityScale!==volumeScales.velocity||!Number.isInteger(encoding.blockFrames)||encoding.blockFrames<1||
+       encoding.logRanges?.length!==2||!encoding.logRanges.every(range=>range.length===2&&range.every(Number.isFinite)&&range[1]>range[0])))throw new Error("Unsupported GRMHD volume encoding");
     return metadata;
   }
   async function readSimulationRecords(dataset,metadata,signal,onProgress) {
@@ -135,7 +142,7 @@
       // every block boundary, whatever encoding the server adds in transit.
       const total=metadata.chunks.reduce((sum,chunk)=>sum+chunk.compressedBytes,0);
       for(const chunk of metadata.chunks){
-        if(!/^grmhd3d-\d+-[0-9a-f]{12}\.f32\.gz$/.test(chunk.file)||chunk.offset!==offset||!Number.isInteger(chunk.bytes)||chunk.bytes<=0||offset+chunk.bytes>metadata.bytes)throw new Error("Invalid GRMHD chunk manifest");
+        if(!/^grmhd3d-\d+-[0-9a-f]{12}\.bin\.gz$/.test(chunk.file)||chunk.offset!==offset||!Number.isInteger(chunk.bytes)||chunk.bytes<=0||offset+chunk.bytes>metadata.bytes)throw new Error("Invalid GRMHD chunk manifest");
         const block=destination.subarray(offset,offset+chunk.bytes),reader=(await readBlock(chunk.file)).getReader();
         let filled=0;
         for(let part=await reader.read();!part.done;part=await reader.read()){
@@ -154,10 +161,53 @@
     if(buffer.byteLength!==metadata.bytes)throw new Error("Incomplete GRMHD movie");
     const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",buffer)),x=>x.toString(16).padStart(2,"0")).join("");
     if(digest!==metadata.sha256)throw new Error("GRMHD movie integrity mismatch");
-    return {metadata,records:new Float32Array(buffer)};
+    return dataset==="grmhd3d"?{metadata,fields:volumeFields(new Uint8Array(buffer),metadata)}:{metadata,records:new Float32Array(buffer)};
+  }
+  // Nearest half float, ties to even, for finite values inside its range.
+  // Returns the bit pattern and the value it stands for.
+  function toHalf(value){
+    const size=Math.abs(value);let exponent=15;
+    while(exponent>-14&&size<2**exponent)exponent--;
+    const scaled=size*2**(10-exponent),floor=Math.floor(scaled),rest=scaled-floor;
+    const digits=floor+Number(rest>.5||(rest===.5&&floor%2===1));
+    // Normal digits include the implicit leading bit, which adds one exponent
+    // step; carries and subnormals then fall into place.
+    return {bits:(value<0?0x8000:0)|((exponent+14<<10)+digits),value:Math.sign(value)*digits*2**(exponent-10)};
+  }
+  // Rebuild three RGBA16F textures: [log rho, log u, b^2, rest of log rho],
+  // [velocity xyz, rest of log u] and the contravariant field b^mu. A half
+  // alone is too coarse for the logarithms, so each keeps a scaled remainder
+  // in a spare channel. The sum is linear and survives texture filtering.
+  function volumeFields(bytes,metadata){
+    const cells=metadata.resolution.reduce((a,b)=>a*b,1),frames=metadata.times.length,{blockFrames,logRanges}=metadata.encoding;
+    const [fluid,velocity,magnetic]=[0,1,2].map(()=>new Uint16Array(cells*frames*4));
+    const tables=logRanges.map(([low,high])=>{
+      const main=new Uint16Array(65536),rest=new Uint16Array(65536);
+      for(let i=0;i<65536;i++){
+        const value=low+i*(high-low)/65535,rounded=toHalf(value);
+        main[i]=rounded.bits;rest[i]=toHalf((value-rounded.value)*LOG_RESIDUAL).bits;
+      }
+      return {main,rest};
+    });
+    const targets=[[fluid,2],[velocity,0],[velocity,1],[velocity,2],[magnetic,0],[magnetic,1],[magnetic,2],[magnetic,3]];
+    for(let frame=0;frame<frames;frame+=blockFrames){
+      const count=Math.min(blockFrames,frames-frame)*cells,first=frame*cells,start=first*VOLUME_VALUES*2;
+      for(let k=0;k<VOLUME_VALUES;k++){
+        const high=start+k*count*2,low=high+count;
+        if(k<2){
+          const {main,rest}=tables[k],other=k?velocity:fluid;
+          for(let i=0,to=first*4;i<count;i++,to+=4){
+            const code=bytes[high+i]<<8|bytes[low+i];fluid[to+k]=main[code];other[to+3]=rest[code];
+          }
+        }else{
+          const [target,channel]=targets[k-2];
+          for(let i=0,to=first*4+channel;i<count;i++,to+=4)target[to]=bytes[high+i]<<8|bytes[low+i];
+        }
+      }
+    }
+    return [fluid,velocity,magnetic];
   }
   // Split interleaved snapshots without allocating a view for every cell.
-  // A volume worker transfers just these three GPU-ready arrays.
   function simulationFields(records,metadata){
     const velocity=velocityTexture(records,metadata);
     const fluid=new Float32Array(velocity.length),magnetic=new Float32Array(velocity.length);
@@ -170,11 +220,8 @@
     return [fluid,velocity,magnetic];
   }
   async function readVolume(metadata,signal,onProgress){
-    if(!moduleUrl||typeof Worker!=="function"){
-      const data=await readSimulationRecords("grmhd3d",metadata,signal,onProgress);
-      return {metadata,fields:simulationFields(data.records,metadata)};
-    }
-    const worker=new Worker(new URL("./grmhd3d-loader.js?v=9853cd18921c",moduleUrl));
+    if(!moduleUrl||typeof Worker!=="function")return readSimulationRecords("grmhd3d",metadata,signal,onProgress);
+    const worker=new Worker(new URL("./grmhd3d-loader.js?v=70e07e92aa56",moduleUrl));
     let cancel;
     try{
       return await new Promise((resolve,reject)=>{
@@ -342,5 +389,5 @@
       rho=vec3(rq,0.,rv);return j;
     }
   `;
-  globalThis.BlackHolePlasma=Object.freeze({besselK,besselTable,velocityTexture,thermalCoefficients,attenuation,multiply,identity,sigmaMax,radioGain,loadSimulation,releaseSimulation,simulationFields,loadTurbulence,readSimulationRecords,glsl});
+  globalThis.BlackHolePlasma=Object.freeze({besselK,besselTable,velocityTexture,thermalCoefficients,attenuation,multiply,identity,sigmaMax,radioGain,loadSimulation,releaseSimulation,simulationFields,volumeFields,volumeScales,loadTurbulence,readSimulationRecords,glsl});
 })();

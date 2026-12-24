@@ -24,8 +24,8 @@
     // on the output grid. Start sampling its physical edge before the blend.
     const FULL_PORTRAIT_DISTANCE=44;
     const STATIC_JITTER=[[-.25,-.25],[.25,-.25],[-.25,.25],[.25,.25]];
-    // Keep CPU packing, RGBA32F accounting and the frame budget in lockstep:
-    // every cell has 12 values. Only the legacy continuation is fixed at 64²;
+    // Keep CPU packing, texture accounting and the frame budget in lockstep:
+    // every cell has 12 values, 32-bit in 2D and 16-bit in 3D. Only the legacy continuation is fixed at 64²;
     // native 3D history obtains all spatial dimensions from its manifest.
     const MAX_FLUID_FRAMES=169,MAX_DYNAMIC_SLOTS=128,HISTORY_WIDTH=64,HISTORY_CELLS=HISTORY_WIDTH*HISTORY_WIDTH,RECORD_COMPONENTS=12,RGBA_COMPONENTS=4;
     const metrics={mode:"webgl2-volume-grrt",frames:0,geodesicBuilds:0,traceWidth:0,traceHeight:0,traceQuality:"interactive",raySamples:0,unfinishedRays:0,invalidRays:0,observerDistance:80,observerKind:"infall",horizonFade:0,stokes:true,timeDependent:true,fluid:"thermal",dataStatus:"idle",dataProgress:null,frameMs:0,sourceParticles:0,historyEndTime:800,latestSimulationTime:800,observationTime:null,solverProgressTime:800,solverStepRate:0,continuationStatus:"idle",cacheSlots:MAX_DYNAMIC_SLOTS,historyMissing:false};
@@ -447,16 +447,34 @@
           vec2 uv=vec2(theta,(log(r)-uGrid.x)/uGrid.y/uRadialCount);
           if(theta<0.||theta>1.)return;
           if(uAzimuthalCount==1&&(uv.y<0.||uv.y>1.))return;
-          vec4 f=fluidSample(uFluid,uv,time,phi);float density=exp(f.x),internal=exp(f.y),bsq=max(1e-30,f.z);
+          vec4 f=fluidSample(uFluid,uv,time,phi);
+          #ifdef VOLUME_POINTS
+          // Undo the published encoding after filtering, where it is linear.
+          // The rest of log u travels with the velocity, read past the cut.
+          float density=exp(f.x+f.w/${P.volumeScales.residual}.),internal,bsq=max(1e-30,f.z/${P.volumeScales.field}.);
+          #else
+          float density=exp(f.x),internal=exp(f.y),bsq=max(1e-30,f.z);
+          #endif
           // Suppress numerical atmosphere and unresolved, highly magnetized
           // funnel cells. The emitting jet sheath remains actual evolved fluid.
           if(density<1.5*max(uAtmosMinimum,uAtmosCoefficient*pow(r,uAtmosPower))||bsq/density>uSigmaMax)return;
+          #ifdef VOLUME_POINTS
+          vec4 motion=fluidSample(uVelocity,uv,time,phi);
+          internal=exp(f.y+motion.w/${P.volumeScales.residual}.);motion.xyz/=${P.volumeScales.velocity}.;
+          #endif
           ne=density*uDensityUnit/1.67262192369e-24;
           float beta=2.*(uGasGamma-1.)*internal/bsq,ratio=(1.+uElectronRatio*beta*beta)/(1.+beta*beta);
           t=(uGasGamma-1.)*internal/density*1.0888198e13/(1.+ratio);
-          vec4 incoming;velocity=evolvedVelocity(fluidSample(uVelocity,uv,time,phi),x,r,incoming);
+          vec4 incoming;
+          #ifdef VOLUME_POINTS
+          velocity=evolvedVelocity(motion,x,r,incoming);
+          float saved=rayChart;rayChart=1.;Geometry regular=metric(physical,uSpin,uCharge);
+          vec4 field=cartesian(fluidSample(uMagnetic,uv,time,phi)/${P.volumeScales.field}.,physical,r,uSpin);
+          #else
+          velocity=evolvedVelocity(fluidSample(uVelocity,uv,time,phi),x,r,incoming);
           float saved=rayChart;rayChart=1.;Geometry regular=metric(physical,uSpin,uCharge);
           vec4 field=cartesian(fluidSample(uMagnetic,uv,time,phi),physical,r,uSpin);
+          #endif
           field+=incoming*gdot(field,incoming,regular);magneticNorm=sqrt(max(0.,gdot(field,field,regular)));rayChart=saved;
           magnetic=rayChart>0.?field:convertVector(field,physical,x,r,1.,-1.);
           B=magneticNorm*sqrt(4.*PI*uDensityUnit*8.98755179e20);
@@ -1636,7 +1654,7 @@
       const [nr,nt,np]=metadata.resolution,frames=metadata.times.length;
       gl.activeTexture(gl.TEXTURE0);
       for(let i=0;i<fields.length;i++){
-        fluidTextures[i]=texture(nt,nr,null,np*frames);
+        fluidTextures[i]=texture(nt,nr,null,np*frames,gl.RGBA16F);
         checkUpload();
       }
       // Yield between snapshots. Cancellation also resolves the pending
@@ -1652,7 +1670,7 @@
         const offset=frame*np;
         for(let i=0;i<fields.length;i++){
           gl.bindTexture(gl.TEXTURE_2D_ARRAY,fluidTextures[i]);
-          gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,offset,nt,nr,np,gl.RGBA,gl.FLOAT,fields[i],offset*nr*nt*RGBA_COMPONENTS);
+          gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,offset,nt,nr,np,gl.RGBA,gl.HALF_FLOAT,fields[i],offset*nr*nt*RGBA_COMPONENTS);
         }
         checkUpload();
       }
@@ -1699,7 +1717,7 @@
           checkUpload();
         }
         loading=null;simulation={metadata,exposure:data.exposure};historyFrameCount=frames;fluidLayerCount=(frames+cacheSlots)*np;
-        metrics.solverTextureBytes=3*cells*fluidLayerCount*RGBA_COMPONENTS*Float32Array.BYTES_PER_ELEMENT;metrics.solverCpuCacheBytes=cacheSlots*cells*RECORD_COMPONENTS*Float32Array.BYTES_PER_ELEMENT;metrics.historyCpuBytes=records?.byteLength??0;metrics.solverMemoryBytes=metrics.solverTextureBytes+metrics.solverCpuCacheBytes;metrics.totalDataMemoryBytes=metrics.solverMemoryBytes+metrics.historyCpuBytes;
+        metrics.solverTextureBytes=3*cells*fluidLayerCount*RGBA_COMPONENTS*fields[0].BYTES_PER_ELEMENT;metrics.solverCpuCacheBytes=cacheSlots*cells*RECORD_COMPONENTS*Float32Array.BYTES_PER_ELEMENT;metrics.historyCpuBytes=records?.byteLength??0;metrics.solverMemoryBytes=metrics.solverTextureBytes+metrics.solverCpuCacheBytes;metrics.totalDataMemoryBytes=metrics.solverMemoryBytes+metrics.historyCpuBytes;
         metrics.dataStatus="ready";metrics.grmhdResolution=metadata.resolution;metrics.grmhdFrames=metadata.times.length;metrics.grmhdSpin=metadata.spin;metrics.historyEndTime=metadata.times[metadata.times.length-1];metrics.latestSimulationTime=metrics.historyEndTime;metrics.solverProgressTime=metrics.historyEndTime;metrics.cacheSlots=cacheSlots;metrics.nativeDiagnostics=np>1?{maxDivB:metadata.maxDivB,maxVelocityNormError:metadata.maxVelocityNormError,frameDiagnostics:metadata.frameDiagnostics}:null;
         dynamicFrames.clear();invalidateFluidFrameCache();geometryKey="";profileKey="";
         if(np>1){metrics.continuationStatus="finite-3d";metrics.continuationFallback=false;onDatasetReady?.(dataset,metadata);onStatus?.("全局三维 GRMHD 快照已载入；后续演化由独立求解器计算。");onNeedsFrame();return;}
