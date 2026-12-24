@@ -4,14 +4,12 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const playwright=require(process.env.PLAYWRIGHT_MODULE||'playwright');
-const engine=process.env.SIMULATION_BROWSER||'webkit';
-assert.ok(['firefox','webkit'].includes(engine),'Use headless Firefox or WebKit');
+const {engine,launch}=require('./browser.cjs');
 const base=process.argv[2]||'http://127.0.0.1:8765';
 const output=path.join(__dirname,'../verification/physical');fs.mkdirSync(output,{recursive:true});
 
 (async()=>{
- const browser=await playwright[engine].launch({headless:true});
+ const browser=await launch();
  const report={browser:engine,version:browser.version(),gpu:[],ui:[],coefficientProbe:null,errors:[]};
  try {
   const gpu=await browser.newPage({viewport:{width:800,height:650}});

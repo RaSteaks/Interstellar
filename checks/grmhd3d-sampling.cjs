@@ -3,15 +3,13 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const playwright=require(process.env.PLAYWRIGHT_MODULE||'playwright');
-const engine=process.env.SIMULATION_BROWSER||'webkit';
-assert.ok(['firefox','webkit'].includes(engine),'Use headless Firefox or WebKit');
+const {engine,launch}=require('./browser.cjs');
 const source=fs.readFileSync(path.join(__dirname,'../dist/physical-renderer.js'),'utf8');
 const functions=['fluidLayer','fluidSpatial','fluidSample'].map(name=>source.match(new RegExp('      vec4 '+name+'\\([\\s\\S]+?\\n      \\}'))[0]).join('\n');
 const output=path.join(__dirname,'../verification/grmhd3d/sampling',engine);fs.mkdirSync(output,{recursive:true});
 
 (async()=>{
- const browser=await playwright[engine].launch({headless:true});
+ const browser=await launch();
  const page=await browser.newPage();
  const report={browser:engine,version:browser.version(),cases:[],errors:[]};
  page.on('pageerror',error=>report.errors.push(error.message));

@@ -3,10 +3,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const { playwright, engine, launch } = require('./browser.cjs');
 const base = process.argv[2] || 'http://127.0.0.1:18765';
-const engine = process.env.PREVIEW_BROWSER || 'webkit';
-assert.ok(['firefox', 'webkit'].includes(engine), 'Use headless Firefox or WebKit');
 const output = path.join(__dirname, '../verification/preview', engine);
 const dist = path.join(__dirname, '../dist');
 fs.mkdirSync(output, { recursive: true });
@@ -14,7 +12,7 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
 
 (async () => {
   const api = await playwright.request.newContext();
-  const browser = await playwright[engine].launch({ headless: true });
+  const browser = await launch();
   const report = {
     browser: engine,
     version: browser.version(),

@@ -1,9 +1,7 @@
 // Interleaved, warmed real-GPU comparison. Rotating the execution order keeps
 // browser/context warm-up and GPU clock changes from favoring one renderer.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const playwright=require(process.env.PLAYWRIGHT_MODULE||'playwright');
-const engine=process.env.SIMULATION_BROWSER||'webkit';
-assert.ok(['firefox','webkit'].includes(engine),'Use headless Firefox or WebKit');
+const {engine,launch}=require('./browser.cjs');
 const playback=process.argv.includes('--afterglow');
 const [base='http://127.0.0.1:8765',baseline='http://127.0.0.1:8766']=process.argv.slice(2).filter(arg=>arg!=='--afterglow');
 // A task-specific output folder preserves older hardware evidence when this
@@ -59,7 +57,7 @@ async function compareAfterglow(browser,report){
  assert.deepEqual(report.errors,[]);
 }
 (async()=>{
- const browser=await playwright[engine].launch({headless:true});
+ const browser=await launch();
  const report={method:'12 warm-up + 31 measured samples per mode and variant at the unchanged production budget 128000 (interactive) / 256000 (refined); interleaved order rotates each round; GPU timer queries for trace/composite; synchronous 1-pixel readback and CPU clock for completed end-to-end (includes command-buffer round trip); unchanged frames report zero GPU submissions',variants:[],errors:[]};
  report.browser=engine;report.version=browser.version();
  const descriptions=[{name:'baseline',url:baseline},{name:'matched-domain',url:base},{name:'production-domain',url:base}];

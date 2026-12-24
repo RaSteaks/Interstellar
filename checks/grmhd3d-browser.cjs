@@ -2,14 +2,13 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const playwright=require(process.env.PLAYWRIGHT_MODULE||'playwright');
-const engine=process.env.SIMULATION_BROWSER||'webkit';assert.ok(['firefox','webkit'].includes(engine));
+const {engine,launch}=require('./browser.cjs');
 const base=process.argv[2]||'http://127.0.0.1:18786';
 const smoke=process.argv.includes('--smoke'),fixture=process.env.GRMHD3D_FIXTURE;
 const output=path.join(__dirname,'../verification/grmhd3d/browser',engine);fs.mkdirSync(output,{recursive:true});
 
 (async()=>{
- const browser=await playwright[engine].launch({headless:true}),context=await browser.newContext({viewport:{width:1280,height:800},reducedMotion:'reduce'});
+ const browser=await launch(),context=await browser.newContext({viewport:{width:1280,height:800},reducedMotion:'reduce'});
  const report={browser:engine,version:browser.version(),smoke,fixture:fixture||null,gpu:[],ui:[],errors:[],console:[]};let active;
  const attach=page=>{active=page;page.on('pageerror',error=>report.errors.push(error.message));page.on('console',message=>report.console.push({type:message.type(),text:message.text()}));};
  await context.tracing.start({screenshots:true,snapshots:true});

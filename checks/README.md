@@ -23,7 +23,7 @@ node checks/run.cjs
 
 ## 浏览器检查：按改动选择
 
-使用本机已有 Playwright，不连接个人浏览器。默认隔离的 headless WebKit，可设置 `SIMULATION_BROWSER=firefox`；预览页脚本使用 `PREVIEW_BROWSER=firefox`。不支持 Chrome。触控模拟不能替代真实 iPhone 的地址栏和安全区验证。
+使用本机已有 Playwright，不连接个人浏览器。默认隔离的 headless WebKit，可设置 `SIMULATION_BROWSER=firefox` 或 `chromium`。只有 Chromium 提供 GPU 计时查询；`browser.cjs` 为它启用硬件渲染，退回软件渲染时直接报错。一次只运行一个浏览器和一组检查，否则 GPU 争用会使计时失真。触控模拟不能替代真实 iPhone 的地址栏和安全区验证。
 
 ```bash
 python3 -m http.server 18786 --bind 127.0.0.1

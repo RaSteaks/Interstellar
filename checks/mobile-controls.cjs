@@ -4,9 +4,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const playwright=require(process.env.PLAYWRIGHT_MODULE||'playwright');
-const engine=process.env.SIMULATION_BROWSER||'webkit';
-assert.ok(['firefox','webkit'].includes(engine),'Use headless Firefox or WebKit');
+const {engine,launch}=require('./browser.cjs');
 const base=process.argv[2]||'http://127.0.0.1:8765';
 const output=path.join(__dirname,'../verification/mobile-controls');
 // Cover narrow, normal, short (including growing custom header), and wide layouts.
@@ -19,7 +17,7 @@ const closeTo=(a,b,message)=>assert.ok(Math.abs(a-b)<=1,message+': '+a+' vs '+b)
 
 (async()=>{
   fs.mkdirSync(output,{recursive:true});
-  const browser=await playwright[engine].launch({headless:true});
+  const browser=await launch();
   const report={browser:engine,version:browser.version(),method:'Actual product DOM, native disclosures and production WebGL under headless WebKit/Firefox touch emulation; representative normal, narrow, short and wide viewports; immediate actual framebuffer readback detects blank composites; no Safari toolbar emulation',mobileSafariVerified:false,safariRuntime:'An actual iPhone Safari runtime is unavailable to this runner; Headless emulation does not verify iPhone toolbar/safe-area behavior.',cases:[],errors:[]};
   let activePage;
   const initialize=async(context,unsupportedFullscreen=false)=>{

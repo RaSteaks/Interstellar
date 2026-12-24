@@ -2,16 +2,14 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const playwright=require(process.env.PLAYWRIGHT_MODULE||'playwright');
-const engine=process.env.SIMULATION_BROWSER||'webkit';
-assert.ok(['firefox','webkit'].includes(engine),'Use headless Firefox or WebKit');
+const {engine,launch}=require('./browser.cjs');
 const base=process.argv[2]||'http://127.0.0.1:8765';
 // Preserve earlier acceptance evidence when validating a new local change.
 const output=process.env.THERMAL_OUTPUT?path.resolve(process.env.THERMAL_OUTPUT):path.join(__dirname,'../verification/thermal');fs.mkdirSync(output,{recursive:true});
 const percentile=(items,f)=>[...items].sort((a,b)=>a-b)[Math.min(items.length-1,Math.floor(items.length*f))];
 
 (async()=>{
- const browser=await playwright[engine].launch({headless:true});
+ const browser=await launch();
  const report={created:new Date().toISOString(),matrix:[],boundaries:[],convergence:[],errors:[]};
  try{
   const page=await browser.newPage({viewport:{width:800,height:650}});

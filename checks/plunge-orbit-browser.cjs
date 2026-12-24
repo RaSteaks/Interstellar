@@ -3,15 +3,13 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const playwright=require(process.env.PLAYWRIGHT_MODULE||'playwright');
-const engine=process.env.SIMULATION_BROWSER||'webkit';
-assert.ok(['firefox','webkit'].includes(engine),'Use headless Firefox or WebKit');
+const {engine,launch}=require('./browser.cjs');
 const base=process.argv[2]||'http://127.0.0.1:18786';
 const output=path.join(__dirname,'../verification/plunge-orbit',engine);
 fs.mkdirSync(output,{recursive:true});
 
 (async()=>{
- const browser=await playwright[engine].launch({headless:true});
+ const browser=await launch();
  const context=await browser.newContext({viewport:{width:1280,height:800},reducedMotion:'no-preference'});
  const report={browser:engine,version:browser.version(),gpu:[],ui:[],errors:[],console:[],requests:[]};
  let activePage;
