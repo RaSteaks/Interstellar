@@ -67,7 +67,7 @@ async function compareAfterglow(browser,report){
   for(const description of descriptions){
    const page=await browser.newPage({viewport:{width:800,height:650}});
    // Every variant pins verification.rayBudget below, which disables the adaptive
-   // budget controller in dist/physical-renderer.js for all of them, so no page
+   // budget controller in dist/renderer-budget.js for all of them, so no page
    // needs (or can receive) per-variant budget instrumentation.
    page.on('pageerror',e=>report.errors.push(e.message));await page.goto(description.url+'/checks/physical-browser.html');await page.waitForFunction(()=>window.result);
    // Repeat the baseline's actual geometry for the code-only comparison.

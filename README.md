@@ -170,13 +170,16 @@ python3 tools/build-grmhd-runtime.py
 | `dist/relativity.js` | 双 Kerr–Schild 坐标、带电与正负自旋、带误差估计的积分、类时观察者、偏振向量的平行移动 |
 | `dist/astrophysics.js` | 物理质量／吸积率、广义薄盘通量、混合气体／辐射压力与熵守恒内流、Planck 与 CIE 光谱、自由落体世界线与取景 |
 | `dist/plasma.js` | 热同步辐射、吸收、法拉第旋转／转换、四分量 Stokes 矩阵指数、经 SHA-256 核验的 GRMHD 读取 |
-| `dist/physical-renderer.js` | WebGL2 有限体积光线传输求解器与显示链，唯一的 WebGL2 渲染路径 |
+| `dist/physical-renderer.js` | WebGL2 渲染流程：编译、渲染目标、光线追踪、时间重建、星空、光晕与合成，唯一的 WebGL2 渲染路径 |
+| `dist/renderer-shaders.js` | 有限体积光线传输、星空、光晕与显示的全部着色器源码 |
+| `dist/renderer-data.js` | GRMHD 历史、湍流体数据与动态快照的载入、纹理和释放 |
+| `dist/renderer-budget.js` | GPU 任务队列、计时、异步诊断读回与自适应光线预算 |
 | `dist/grmhd-worker.js` / `dist/grmhd-continuation.js` | 单 Worker 求解会话、暂停/重置/销毁、可转移快照与 128 槽缓存 |
 | `dist/solver/grmhd-runtime.wasm` / `dist/solver/grmhd-runtime.js` | 预编译的双精度延续求解 ABI，以及 MIME 回退加载器 |
 | `dist/app.js` | 共享状态、参数校验与原子应用、页面生命周期与可见性、空闲绕转抑制，以及可选的 `document.modelContext` 工具注册（实验性接口，注册失败即跳过） |
 | `dist/navigation.js` | 统一 Pointer／Wheel／GestureEvent 手势、缩放边界、镜头缓动、空闲绕转步进 |
 | `dist/physics.js` | Canvas 兼容投影与历史基准共用的物理核心，粒子只在进入兼容模式后生成 |
-| `checks/reference/` | 历史测地线基准（`geodesics.js`、`raytracer.js`）与三维求解器的完整时间序列，不随网站发布 |
+| `checks/reference/` | 历史测地线基准（`geodesics.js`、`raytracer.js`）、三维求解器的完整时间序列与 float32 三维参照记录，不随网站发布 |
 | `tools/generate-grmhd.py` | 可复现地生成并打包 GRMHD 片段与元数据 |
 | `dist/notices.txt` | 参考来源与第三方许可 |
 

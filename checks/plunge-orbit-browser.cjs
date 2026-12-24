@@ -25,7 +25,7 @@ fs.mkdirSync(output,{recursive:true});
   await gpu.goto(base+'/checks/physical-browser.html');await gpu.waitForFunction(()=>window.result);
   // Compile the actual production flux function, rather than a copied formula.
   // Integer-mode quadrature independently checks its unit annular mean.
-  const fluxSource=fs.readFileSync(path.join(__dirname,'../dist/physical-renderer.js'),'utf8').match(/      float thermalFluxPattern\([\s\S]+?\n      \}/)[0];
+  const fluxSource=fs.readFileSync(path.join(__dirname,'../dist/renderer-shaders.js'),'utf8').match(/      float thermalFluxPattern\([\s\S]+?\n      \}/)[0];
   const annuli=await gpu.evaluate(source=>{
    currentEngine.dispose();const gl=document.getElementById('cosmos').getContext('webgl2');
    const shader=(type,code)=>{const value=gl.createShader(type);gl.shaderSource(value,code);gl.compileShader(value);if(!gl.getShaderParameter(value,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(value));return value;};
