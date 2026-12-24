@@ -40,9 +40,12 @@
   const zoomToPosition=zoom=>Math.log(zoom/navigation.limits.min)/zoomSpan;
   const positionToZoom=position=>navigation.clampZoom(Math.round(navigation.limits.min*Math.exp(position*zoomSpan)*100)/100);
   const compactViewport=()=>(window.innerWidth||scene.getBoundingClientRect().width)<=600;
+  const AMBIENT_FRAME_MS=10.5;
   let renderer;
   let frame = 0;
   let lastTime = 0;
+  let drawnAt = -Infinity;
+  let prompt = false;
   let contextLost = false;
   let linkTimer = 0;
   let imageRequested = false;
@@ -148,7 +151,7 @@
 
   // The physical path integrates evolving fluid emission along the entire ray.
   function createWebGLRenderer() {
-    const engine=globalThis.BlackHolePhysicalRenderer.create({canvas,state,onNeedsFrame:requestRender,onStatus:message=>{status.textContent=message;},onDataProgress:updateLoadProgress,onDatasetReady(dataset,metadata){
+    const engine=globalThis.BlackHolePhysicalRenderer.create({canvas,state,onNeedsFrame:scheduleFrame,onStatus:message=>{status.textContent=message;},onDataProgress:updateLoadProgress,onDatasetReady(dataset,metadata){
       if(dataset==="grmhd3d"&&astrophysics.model(state).dataset===dataset)state.nativeObservationStart=metadata.observationStart;
     }});
     return engine && {...engine,draw:seconds=>engine.draw(size,seconds)};
@@ -378,6 +381,14 @@
   }
   function animate(now) {
     frame=0;
+    // Ambient playback gains nothing above 60 Hz. Skipping every other refresh
+    // of a 120 Hz display halves its GPU load with even spacing. Input, eased
+    // zoom, journeys and paused refinement always take the next refresh.
+    if(!prompt&&!state.paused&&!state.falling&&!state.interacting&&state.viewZoom===state.zoom&&now-drawnAt<AMBIENT_FRAME_MS){
+      if(!document.hidden&&!contextLost)frame=requestAnimationFrame(animate);
+      return;
+    }
+    prompt=false;drawnAt=now;
     // Hidden-page suspension and bounded elapsed time avoid jumps after returning to the page.
     const elapsed=Math.max(0,Math.min((now-lastTime)/1000,.05));
     const observationModel=astrophysics.model(state),movie=observationModel.recorded,ready=!movie||renderer.metrics?.dataStatus==="ready",availableTime=renderer.metrics?.latestSimulationTime??renderer.metrics?.historyEndTime??800,continuationStatus=renderer.metrics?.continuationStatus,terminalFallback=movie&&["unavailable","failed","finite-3d"].includes(continuationStatus);
@@ -511,7 +522,11 @@
     }
     return "";
   }
+  // Work requested by the user must not wait for the ambient cadence.
   function requestRender() {
+    prompt=true;scheduleFrame();
+  }
+  function scheduleFrame() {
     if(frame||document.hidden||!renderer||contextLost)return;
     lastTime=performance.now();frame=requestAnimationFrame(animate);
   }

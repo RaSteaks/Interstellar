@@ -9,7 +9,7 @@ const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-10,`${actua
 // Run the production app and gesture handlers with a controllable clock. Only the
 // DOM and GPU are doubles; no drift or interaction-state logic is copied here.
 function fixture(reduced=false,hash=''){
- let now=0,nextId=1,state,drawn,refinements=0;const frames=new Map(),timers=new Map(),nodes=new Map(),registry=new Map();
+ let now=0,nextId=1,state,drawn,refinements=0,draws=0,rate=60;const frames=new Map(),timers=new Map(),nodes=new Map(),registry=new Map();
  const rendererMetrics={dataStatus:'ready',timingSource:'cpu-submit',grmhdResolution:[64,64],grmhdFrames:41,latestSimulationTime:800};
  class Target{
   constructor(){
@@ -49,20 +49,20 @@ function fixture(reduced=false,hash=''){
  const context={document,window,console,AbortController,URLSearchParams,location,history,navigator:{},performance:{now:()=>now},ResizeObserver:class{observe(){}},
   requestAnimationFrame:handler=>{const id=nextId++;frames.set(id,handler);return id;},cancelAnimationFrame:id=>frames.delete(id),
   setTimeout:(handler,delay)=>{const id=nextId++;timers.set(id,{handler,at:now+delay});return id;},clearTimeout:id=>timers.delete(id),
-  BlackHolePhysicalRenderer:{create:options=>{state=options.state;return {kind:'webgl',physical:true,count:()=>state.density,draw(size){drawn=size;},refine(){refinements++;},metrics:rendererMetrics};}}
+  BlackHolePhysicalRenderer:{create:options=>{state=options.state;return {kind:'webgl',physical:true,count:()=>state.density,draw(size){drawn=size;draws++;},refine(){refinements++;},metrics:rendererMetrics};}}
  };
  vm.createContext(context);
  // Use the real timelike camera/scene logic; only rasterization remains a double.
  for(const file of ['physics.js','navigation.js','relativity.js','astrophysics.js','app.js'])vm.runInContext(fs.readFileSync(path.join(dist,file),'utf8'),context,{filename:file});
  function advance(seconds){
-  for(let i=0;i<Math.round(seconds*60);i++){
-   now+=1000/60;
+  for(let i=0;i<Math.round(seconds*rate);i++){
+   now+=1000/rate;
    for(const [id,item] of [...timers])if(item.at<=now){timers.delete(id);item.handler();}
    const pending=[...frames.values()];frames.clear();for(const handler of pending)handler(now);
   }
  }
  function preference(matches){media.matches=matches;media.fire('change',{matches});}
- return {advance,preference,location,state:()=>state,scenes:context.BlackHoleAstrophysics.scenes,metrics:rendererMetrics,surface:node('cosmos'),drawn:()=>drawn,shell:node('control-shell'),document,window,node,models,refinements:()=>refinements,configure:settings=>registry.get('configure_observation').execute(settings),observe:()=>registry.get('get_observation').execute({})};
+ return {advance,preference,location,refresh:value=>{rate=value;},draws:()=>draws,state:()=>state,scenes:context.BlackHoleAstrophysics.scenes,metrics:rendererMetrics,surface:node('cosmos'),drawn:()=>drawn,shell:node('control-shell'),document,window,node,models,refinements:()=>refinements,configure:settings=>registry.get('configure_observation').execute(settings),observe:()=>registry.get('get_observation').execute({})};
 }
 
 const baseline=fixture(),initialView=baseline.observe().flight;
@@ -139,6 +139,16 @@ for(const width of [844,390]){
  assert.deepEqual([resizing.drawn().width,resizing.drawn().height],[width,844]);
  assert.deepEqual([resizing.surface.width,resizing.surface.height],[bufferWidth,bufferHeight]);
 }
+
+// Ambient playback renders every other refresh of a 120 Hz display without
+// slowing the clock; a held pointer and a journey use every refresh.
+const fast=fixture();fast.refresh(120);fast.advance(1);
+const rendered=(seconds,view=fast)=>{const before=view.draws();view.advance(seconds);return view.draws()-before;};
+const clock=fast.state().time;near(rendered(1),60);assert.ok(Math.abs(fast.state().time-clock-1)<.02);
+fast.node('cosmos').fire('pointerdown',{isPrimary:true});assert.ok(rendered(.5)>=59);
+fast.node('cosmos').fire('pointerup',{isPrimary:true});fast.advance(.1);assert.ok(rendered(1)<=61);
+fast.configure({falling:true});assert.ok(rendered(.5)>=59);
+const normal=fixture();normal.advance(1);near(rendered(1,normal),60);
 
 // The address mirrors the observation after a pause and restores it exactly.
 const sharing=fixture();sharing.advance(1);assert.equal(sharing.location.hash,'');
