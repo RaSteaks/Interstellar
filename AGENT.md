@@ -2,7 +2,7 @@
 
 ## 加载、分享、三维数据与渲染器拆分（2026-12-25）
 
-在分支 `feat/remaining-optimizations` 完成，每项单独提交，未推送、未发布。射电场景的数据、求解器、播放与画面不变：拆分前后全部射电视角的原始读回与最终画面逐位相同。
+每项单独提交到本地 `main`，未推送、未发布。射电场景的数据、求解器、播放与画面不变：拆分前后全部射电视角的原始读回与最终画面逐位相同。
 
 - **启动**：`BlackHolePhysicalRenderer.precompile(canvas)` 先提交全部着色器，用 `KHR_parallel_shader_compile` 轮询，页面脚本在 `start()` 里等编译完成后才建渲染器。Chromium 冷启动最长停顿 535→约 142 ms，WebKit 687–954→256–314 ms；Firefox 没有该扩展，保持约 480 ms。
 - **三维数据**：`grmhd3d-*` 改为紧凑编码（下载 164.4→52.4 MiB，纹理 189→94.5 MiB），由 `tools/generate-grmhd3d.py --encode-only` 从 `checks/reference/grmhd3d/` 的 float32 记录逐字节复现；`grmhd3d-data.cjs` 逐格对照两者。12 个视角的总通量最多差 0.0083%，NRMSE 最多 0.143%。下载有进度、可取消，取消后回到原场景与视角。
@@ -12,7 +12,7 @@
 - **渲染器拆分**：`physical-renderer.js` 只留绘制与资源生命周期；着色器在 `renderer-shaders.js`，数据载入与求解器在 `renderer-data.js`，GPU 计时与采样预算在 `renderer-budget.js`。四个脚本按此依赖顺序由 `index.html` 载入。改动为机械搬移，33 组原始读回与 33 组最终画面逐位相同。
 - **检查**：`core` 新增 `asset-hashes.cjs`，核对每个 `?v=` 指纹；浏览器检查可用 `SIMULATION_BROWSER` 选 webkit、firefox、chromium。新增 `share-browser.cjs` 与 `volume-loading-browser.cjs`。浏览器检查一次只跑一组：GPU 被占用时 `grmhd3d-browser.cjs` 的单次 4096 步参照会超时变黑。
 
-未做：射电场景 t>800 的真实历史（按用户要求暂缓）。未核实：真机 Safari 与 iPhone、VoiceOver 实听、社交平台卡片（`og:image` 仍是相对路径）、线上部署。Cloudflare 构建命令需在后台设为 `node checks/run.cjs core data`。
+未做：射电场景 t>800 的真实历史（按用户要求暂缓）。未核实：真机 Safari 与 iPhone、VoiceOver 实听、社交平台卡片（`og:image` 仍是相对路径）、线上部署。Cloudflare 构建命令保持留空，推送前在本机运行 `node checks/run.cjs core data`。
 
 ## 射电显示、静止细化与三维资源（2026-12-23）
 

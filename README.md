@@ -114,10 +114,10 @@ npx wrangler@4.173.1 deploy
 | Worker 名称 | `interstellar`，与配置文件一致 |
 | 生产分支 | `main` |
 | 根目录 | 仓库根目录，保留默认值 |
-| 构建命令 | `node checks/run.cjs core data` |
+| 构建命令 | 留空 |
 | 部署命令 | `npx wrangler@4.173.1 deploy` |
 
-构建命令检查资源指纹、物理核心与数据完整性，任何一项失败都会中止发布。它只需要 Node 22 和 Python 3，不安装依赖。Git 部署读取已推送的版本。请保留 `dist/data/` 下的湍流数据、清单与全部压缩分块，以及 `dist/solver/` 中的 Wasm。每个文件须符合 [静态资源大小限制](https://developers.cloudflare.com/workers/platform/limits/#static-assets)。不要把缺失的数据路径重写到首页，加载器需要收到真实的二进制内容。
+推送前建议在本机运行 `node checks/run.cjs core data`，检查资源指纹、物理核心与数据完整性。也可以把它填为构建命令，由 Cloudflare 在检查失败时中止发布；它只需要 Node 22 和 Python 3，不安装依赖。Git 部署读取已推送的版本。请保留 `dist/data/` 下的湍流数据、清单与全部压缩分块，以及 `dist/solver/` 中的 Wasm。每个文件须符合 [静态资源大小限制](https://developers.cloudflare.com/workers/platform/limits/#static-assets)。不要把缺失的数据路径重写到首页，加载器需要收到真实的二进制内容。
 
 **本地预检**　以下命令只检查部署包和运行本地服务。首页位于 [本地根路径](http://127.0.0.1:18765/)，作品集嵌入页位于 [`/preview/`](http://127.0.0.1:18765/preview/)。
 
