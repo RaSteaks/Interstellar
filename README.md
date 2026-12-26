@@ -117,7 +117,9 @@ npx wrangler@4.173.1 deploy
 | 构建命令 | 留空 |
 | 部署命令 | `npx wrangler@4.173.1 deploy` |
 
-推送前建议在本机运行 `node checks/run.cjs core data`，检查资源指纹、物理核心与数据完整性。也可以把它填为构建命令，由 Cloudflare 在检查失败时中止发布；它只需要 Node 22 和 Python 3，不安装依赖。Git 部署读取已推送的版本。请保留 `dist/data/` 下的湍流数据、清单与全部压缩分块，以及 `dist/solver/` 中的 Wasm。每个文件须符合 [静态资源大小限制](https://developers.cloudflare.com/workers/platform/limits/#static-assets)。不要把缺失的数据路径重写到首页，加载器需要收到真实的二进制内容。
+推送前在本机运行 `node checks/run.cjs core data`，检查资源指纹、物理核心与数据完整性。也可以把它填为构建命令，由 Cloudflare 在检查失败时中止发布；它只需要 Node 22 和 Python 3，不安装依赖。Git 部署读取已推送的版本。请保留 `dist/data/` 下的湍流数据、清单与全部压缩分块，以及 `dist/solver/` 中的 Wasm。每个文件须符合 [静态资源大小限制](https://developers.cloudflare.com/workers/platform/limits/#static-assets)。不要把缺失的数据路径重写到首页，加载器需要收到真实的二进制内容。
+
+`dist/_headers` 让带内容指纹的文件在浏览器中保留一年，页面和数据清单仍每次确认。修改这些文件后必须更新 `?v=` 指纹，否则老访客会一直使用旧版本。构建命令留空时没有自动拦截，所以每次推送或本机发布前都要先通过上面的检查。
 
 **本地预检**　以下命令只检查部署包和运行本地服务。首页位于 [本地根路径](http://127.0.0.1:18765/)，作品集嵌入页位于 [`/preview/`](http://127.0.0.1:18765/preview/)。
 

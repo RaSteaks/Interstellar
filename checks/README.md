@@ -10,7 +10,7 @@ node checks/run.cjs
 
 | 分组 / 文件 | 唯一职责 |
 | --- | --- |
-| core · `asset-hashes.cjs` | 页面与脚本中的 `?v=` 指纹等于对应文件的内容哈希，页面脚本和样式都带指纹 |
+| core · `asset-hashes.cjs` | 页面与脚本中的 `?v=` 指纹等于对应文件的内容哈希，页面脚本和样式都带指纹；`_headers` 中长期缓存的文件与带指纹的文件完全一致 |
 | core · `physical-core.cjs` | 当前科学核心：时空、光谱、传输、世界线、绕行视角下的光线捕获宽度、偏振屏幕、二维数据完整性、射电曝光表来源、磁化率上限与插值；包含原 orbital / screen 数值检查 |
 | core · `render-physics.cjs` | 历史数值基准与 Canvas 共用物理：光线、盘面、坠落粒子；不检查旧 GPU 着色器的源码结构 |
 | core · `navigation.cjs` | 缩放映射、手势输入、去重、缓动和漂移步进 |
@@ -41,7 +41,7 @@ PLAYWRIGHT_MODULE=/path/to/playwright node checks/physical-browser.cjs http://12
 | `plunge-orbit-browser.cjs` | 绕行场景变更：GPU 内外视界、盘面演化、静止观察忽略隐藏方向与真实旅程操作 |
 | `grmhd3d-browser.cjs` | 三维渲染/加载变更：GPU 层数不足时仅请求清单、任一光线缓冲分配失败后的原地重试、共享加载的取消与重入、纹理延迟释放、真实数据、跨观察事件的残留像素检查、四档采样与同档缓存、演化、控件、解析屏幕与连接 ODE 对照，以及分段与连续积分对照；`--smoke` 仅运行渲染冒烟，不含完整屏幕与 UI 验收 |
 | `grmhd3d-sampling.cjs` | 采样器变更：实际 GLSL 的周期接缝、空间/时间插值与历史边界；无需 HTTP 服务 |
-| `preview.cjs` | Workers 静态资源、二进制传输、小尺寸封面请求、横竖屏构图与窄横屏图注边界、首页和嵌入策略。使用 [Wrangler 本地服务](../README.md#workers)，普通 HTTP 服务不能验证 `_headers` |
+| `preview.cjs` | Workers 静态资源、各类文件的缓存时长、二进制传输、小尺寸封面请求、横竖屏构图与窄横屏图注边界、首页和嵌入策略。使用 [Wrangler 本地服务](../README.md#workers)，普通 HTTP 服务不能验证 `_headers` |
 
 启动 Wrangler 后，在仓库根目录另开终端运行下列检查。
 

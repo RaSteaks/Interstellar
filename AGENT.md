@@ -10,6 +10,7 @@
 - **分享与保存**：设置写入地址栏 `#` 片段并可复制链接，不含播放时刻与采样预算；没写的项按首次打开的默认值恢复。PNG 取当前合成画面，与屏幕逐像素相同。
 - **帧率**：空闲自动播放在高刷新率屏幕上按约 60 fps 绘制（`AMBIENT_FRAME_MS`），拖动与动画不受限。间隔取整数个刷新周期，因此 90/144 Hz 屏幕为 90/72 fps。
 - **渲染器拆分**：`physical-renderer.js` 只留绘制与资源生命周期；着色器在 `renderer-shaders.js`，数据载入与求解器在 `renderer-data.js`，GPU 计时与采样预算在 `renderer-budget.js`。四个脚本按此依赖顺序由 `index.html` 载入。改动为机械搬移，33 组原始读回与 33 组最终画面逐位相同。
+- **缓存头**：`dist/_headers` 让 26 个带指纹的文件在浏览器中保留一年，页面、清单与无指纹文件仍每次确认。逐个列出文件，不用通配：本地 Workers 运行时会给通配路径下的 404 也加上一年缓存。改动这些文件必须更新 `?v=`，推送前必须通过 `asset-hashes.cjs`，它核对列表与指纹完全一致。
 - **检查**：`core` 新增 `asset-hashes.cjs`，核对每个 `?v=` 指纹；浏览器检查可用 `SIMULATION_BROWSER` 选 webkit、firefox、chromium。新增 `share-browser.cjs` 与 `volume-loading-browser.cjs`。浏览器检查一次只跑一组：GPU 被占用时 `grmhd3d-browser.cjs` 的单次 4096 步参照会超时变黑。
 
 未做：射电场景 t>800 的真实历史（按用户要求暂缓）。未核实：真机 Safari 与 iPhone、VoiceOver 实听、社交平台卡片（`og:image` 仍是相对路径）、线上部署。Cloudflare 构建命令保持留空，推送前在本机运行 `node checks/run.cjs core data`。

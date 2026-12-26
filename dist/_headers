@@ -14,3 +14,61 @@
   Content-Security-Policy: frame-ancestors 'self' https://blog.rasteaks.cn:8443
   ! X-Frame-Options
   X-Robots-Tag: noindex
+
+# Files whose URL changes with their content: a ?v= token, or a hash in the
+# name. Browsers keep them for a year without asking again. Pages, manifests and
+# anything else without a fingerprint must stay out of this list. No wildcards:
+# they also match missing files, and a 404 would then be kept for a year.
+# checks/asset-hashes.cjs compares this list with the tokens in use.
+/app.js
+  Cache-Control: public, max-age=31556952, immutable
+/astrophysics.js
+  Cache-Control: public, max-age=31556952, immutable
+/grmhd-continuation.js
+  Cache-Control: public, max-age=31556952, immutable
+/grmhd-worker.js
+  Cache-Control: public, max-age=31556952, immutable
+/grmhd3d-loader.js
+  Cache-Control: public, max-age=31556952, immutable
+/navigation.js
+  Cache-Control: public, max-age=31556952, immutable
+/physical-renderer.js
+  Cache-Control: public, max-age=31556952, immutable
+/physics.js
+  Cache-Control: public, max-age=31556952, immutable
+/plasma.js
+  Cache-Control: public, max-age=31556952, immutable
+/relativity.js
+  Cache-Control: public, max-age=31556952, immutable
+/renderer-budget.js
+  Cache-Control: public, max-age=31556952, immutable
+/renderer-data.js
+  Cache-Control: public, max-age=31556952, immutable
+/renderer-shaders.js
+  Cache-Control: public, max-age=31556952, immutable
+/styles.css
+  Cache-Control: public, max-age=31556952, immutable
+/preview.css
+  Cache-Control: public, max-age=31556952, immutable
+/solver/grmhd-runtime.js
+  Cache-Control: public, max-age=31556952, immutable
+/solver/grmhd-runtime.wasm
+  Cache-Control: public, max-age=31556952, immutable
+/data/radio-exposure.json
+  Cache-Control: public, max-age=31556952, immutable
+/data/grmhd-torus.checkpoint.bin.gz
+  Cache-Control: public, max-age=31556952, immutable
+/data/afterglow-mri.bin
+  Cache-Control: public, max-age=31556952, immutable
+/data/grmhd3d-000-0879cf2a344c.bin.gz
+  Cache-Control: public, max-age=31556952, immutable
+/data/grmhd3d-001-e2af38fec4c0.bin.gz
+  Cache-Control: public, max-age=31556952, immutable
+/data/grmhd3d-002-36073ac3c82b.bin.gz
+  Cache-Control: public, max-age=31556952, immutable
+/data/grmhd3d-003-a111af72a7a3.bin.gz
+  Cache-Control: public, max-age=31556952, immutable
+/data/grmhd3d-004-3eb6b021a3dd.bin.gz
+  Cache-Control: public, max-age=31556952, immutable
+/data/grmhd3d-005-b36fac047bd1.bin.gz
+  Cache-Control: public, max-age=31556952, immutable

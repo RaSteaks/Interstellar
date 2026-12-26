@@ -68,6 +68,21 @@ const capture = (page, name) => page.screenshot({ path: path.join(output, name +
       report.assets.push({ asset, contentType, bytes: bytes.length });
     }
 
+    // Fingerprinted files are kept for a year. Pages and manifests are asked for
+    // again each time, or a new release would keep running on old data.
+    const volume = fs.readdirSync(path.join(dist, 'data')).find(name => /^grmhd3d-/.test(name));
+    for (const pathname of ['/app.js', '/styles.css', '/preview.css', '/grmhd-worker.js', '/solver/grmhd-runtime.js', '/solver/grmhd-runtime.wasm',
+      '/data/radio-exposure.json', '/data/grmhd-torus.checkpoint.bin.gz', '/data/afterglow-mri.bin', '/data/' + volume]) {
+      const response = await api.head(base + pathname + '?v=0123456789ab');
+      assert.equal(response.status(), 200, pathname);
+      assert.equal(response.headers()['cache-control'], 'public, max-age=31556952, immutable', pathname);
+    }
+    for (const pathname of ['/', '/preview/', '/data/grmhd3d.json', '/data/grmhd-torus.json', '/data/grmhd-torus.f32.gz', '/data/afterglow-mri.json',
+      '/solver/grmhd-runtime.json', '/screenshot.jpeg', '/preview/afterglow-1152.jpeg', '/notices.txt', '/missing.js', '/data/grmhd3d-missing.bin.gz']) {
+      const response = await api.head(base + pathname);
+      assert.doesNotMatch(response.headers()['cache-control'] || '', /immutable|max-age=[1-9]/, pathname);
+    }
+
     // Start with a cold cache. A previously decoded large source can mask
     // an unnecessary second request when resizing to the compact view.
     const context = await browser.newContext({ viewport: { width: 568, height: 320 }, deviceScaleFactor: 1, reducedMotion: 'reduce' });
